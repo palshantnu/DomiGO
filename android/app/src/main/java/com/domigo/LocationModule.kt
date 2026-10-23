@@ -52,6 +52,21 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        // DomiGo API ka "This device is not active for this user." response pakadta hai,
+        // status code kuch bhi ho (body peek hoti hai, consume nahi)
+        .addInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            if (chain.request().url.host.contains("mydomigo.com")) {
+                try {
+                    if (isInactiveDeviceResponse(response.peekBody(64 * 1024L).string())) {
+                        handleDeviceInactive()
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Inactive device check failed: ${e.message}")
+                }
+            }
+            response
+        }
         .build()
 
     private val prefs: SharedPreferences =
@@ -67,6 +82,12 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
     private var locationDistance: Float = 0f
     private var googleApiKey: String = ""
     private var domigoToken: String = ""
+    // v1 APIs (locations/v1, locations/hours/v1, trip-days/v1) ke "deviceId" header ke liye
+    private var deviceId: String = ""
+    // Server ne "This device is not active for this user." bola to true. Tab is phone se
+    // koi location/trip API call nahi jaati (MissingDayReceiver jaise JS ke bina chalne wale
+    // paths ke liye prefs me bhi save hota hai).
+    @Volatile private var deviceInactive: Boolean = prefs.getBoolean(PREF_DEVICE_INACTIVE, false)
     private var apiUrl: String = ""
     private var geofencingMode: String = ""
     private var geofencingCountry: String = ""
@@ -164,6 +185,8 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
         private const val PREF_PREV_CITY_ENTER = "pref_prev_city_enter"
         // Account that owns the offline queue + persisted tracking state on this device.
         private const val PREF_ACTIVE_USER_ID = "domigo_active_user_id"
+        private const val PREF_DEVICE_INACTIVE = "domigo_device_inactive"
+        private const val INACTIVE_DEVICE_MESSAGE = "device is not active"
         
     }
 
@@ -197,6 +220,13 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
             }
             if (config.hasKey("apiUrl")) {
                 apiUrl = config.getString("apiUrl") ?: ""
+            }
+            if (config.hasKey("deviceId")) {
+                deviceId = config.getString("deviceId") ?: ""
+            }
+            if (config.hasKey("deviceInactive")) {
+                deviceInactive = config.getBoolean("deviceInactive")
+                prefs.edit().putBoolean(PREF_DEVICE_INACTIVE, deviceInactive).apply()
             }
             if (config.hasKey("geofencingMode")) {
                 geofencingMode = config.getString("geofencingMode") ?: ""
@@ -871,6 +901,12 @@ private fun scheduleMidnightMissingDay() {
                     previousCountyFips = county.fips
                     previousCountyName = county.name
                     previousCountyEnterTime = now
+                } else {
+                    // Naye state me county nahi mili: pichhle state ki county mat rakho (warna
+                    // "Chittenden, Georgia → Clayton, Georgia" jaisa galat county change banta hai)
+                    previousCountyFips = ""
+                    previousCountyName = ""
+                    previousCountyEnterTime = 0L
                 }
             }
             if (destinationCityFallback != null) {
@@ -940,7 +976,8 @@ private fun scheduleMidnightMissingDay() {
         stateTripStartTime: Long? = null,
         stateTripEndTime: Long? = null
     ) {
-       
+        if (deviceInactive) return
+
 
         val currentTime = System.currentTimeMillis()
         val timeDifference = currentTime - lastApiTime
@@ -1205,6 +1242,7 @@ if (!stateChanged && !timePassed) {
             .post(requestBody)
             .addHeader("Content-Type", "application/json")
             .addHeader("Authorization", "Bearer $domigoToken")
+            .apply { if (deviceId.isNotEmpty()) addHeader("deviceId", deviceId) }
             .build()
 
         httpClient.newCall(request).enqueue(object : okhttp3.Callback {
@@ -1252,6 +1290,7 @@ if (!stateChanged && !timePassed) {
         countryCode: String
     ) 
     {
+        if (deviceInactive) return
         val currentTime = System.currentTimeMillis()
         val timeDiff = currentTime - lastLocationPingTime
 
@@ -1292,6 +1331,7 @@ if (!stateChanged && !timePassed) {
         .post(requestBody)
         .addHeader("Content-Type", "application/json")
         .addHeader("Authorization", "Bearer $domigoToken")
+        .apply { if (deviceId.isNotEmpty()) addHeader("deviceId", deviceId) }
         .build()
 
         httpClient.newCall(request).enqueue(object : okhttp3.Callback {
@@ -1463,6 +1503,7 @@ if (!stateChanged && !timePassed) {
     address: String
     ) 
     {
+        if (deviceInactive) return
 
         val jsonBody = JSONObject().apply {
 
@@ -1481,10 +1522,12 @@ if (!stateChanged && !timePassed) {
             jsonBody.toString().toRequestBody(mediaType)
 
         val request = Request.Builder()
-            .url("https://stage.mydomigo.com/api/locations/hours")
+            // .url("https://stage.mydomigo.com/api/locations/hours")
+            .url("https://stage.mydomigo.com/api/locations/hours/v1")
             .post(requestBody)
             .addHeader("Content-Type", "application/json")
             .addHeader("Authorization", "Bearer $domigoToken")
+            .apply { if (deviceId.isNotEmpty()) addHeader("deviceId", deviceId) }
             .build()
 
         httpClient.newCall(request)
@@ -1575,6 +1618,19 @@ if (!stateChanged && !timePassed) {
     private fun stopForegroundService() {
         val serviceIntent = Intent(context, LocationForegroundService::class.java)
         context.stopService(serviceIntent)
+    }
+
+    private fun isInactiveDeviceResponse(body: String?): Boolean =
+        body?.contains(INACTIVE_DEVICE_MESSAGE, ignoreCase = true) == true
+
+    // Doosra phone active hai: yahan tracking band karo aur JS ko batao (popup ke liye)
+    private fun handleDeviceInactive() {
+        if (deviceInactive) return
+        Log.w(TAG, "🚫 This device is not active for this user - stopping tracking")
+        deviceInactive = true
+        prefs.edit().putBoolean(PREF_DEVICE_INACTIVE, true).apply()
+        sendEvent("onDeviceInactive", Arguments.createMap())
+        android.os.Handler(android.os.Looper.getMainLooper()).post { stopLocationTracking() }
     }
 
     private fun sendEvent(eventName: String, params: WritableMap) {
@@ -1734,6 +1790,7 @@ private fun sendEntryFormData(
     originCounty: String? = null,
     destinationCounty: String? = null,
 ) {
+    if (deviceInactive) return
 
     fun s(v: String?) = v ?: ""
     fun i(v: Int?) = v?.toString() ?: ""
@@ -1895,9 +1952,11 @@ private fun sendEntryFormData(
 
     val request = Request.Builder()
         // .url("https://stage.mydomigo.com/api/trips")
-        .url("https://stage.mydomigo.com/api/trip-days")
+        // .url("https://stage.mydomigo.com/api/trip-days")
+        .url("https://stage.mydomigo.com/api/trip-days/v1")
         .post(body.build())
         .addHeader("Authorization", "Bearer $domigoToken")
+        .apply { if (deviceId.isNotEmpty()) addHeader("deviceId", deviceId) }
         .build()
 
     // httpClient.newCall(request).enqueue(object : okhttp3.Callback {
@@ -1949,7 +2008,8 @@ private fun sendEntryFormData(
     
             if (!response.isSuccessful) {
                 Log.e(TAG, "❌ Entry API error: ${response.code}")
-                enqueueToOfflineQueue(queuePayload)
+                // Inactive phone ka data queue me nahi rakhna (interceptor flag set kar chuka hai)
+                if (!deviceInactive) enqueueToOfflineQueue(queuePayload)
             } else {
                 Log.d(TAG, "✅ Entry API success: ${response.code}")
             }
@@ -2111,6 +2171,7 @@ private fun enqueueToOfflineQueue(payload: JSONObject) {
 }
 
 private fun flushOfflineQueue() {
+    if (deviceInactive) return
     try {
         val raw = prefs.getString(OFFLINE_QUEUE_KEY, "[]") ?: "[]"
         val queue = JSONArray(raw)
@@ -2125,9 +2186,10 @@ private fun flushOfflineQueue() {
                 Log.w(TAG, "Offline queue: dropping event after $MAX_OFFLINE_RETRIES retries")
                 continue
             }
-            val success = sendQueuedEntry(payload)
+            // Inactive hone par baaki entries waise hi rakho (retry count mat badhao)
+            val success = if (deviceInactive) false else sendQueuedEntry(payload)
             if (!success) {
-                entry.put("retryCount", retryCount + 1)
+                if (!deviceInactive) entry.put("retryCount", retryCount + 1)
                 remaining.put(entry)
             }
         }
@@ -2214,9 +2276,11 @@ private fun sendQueuedEntry(payload: JSONObject): Boolean {
         if (ed.isNotEmpty()) builder.addFormDataPart("endDate", ed)
     }
     val request = Request.Builder()
-        .url("https://stage.mydomigo.com/api/trip-days")
+        // .url("https://stage.mydomigo.com/api/trip-days")
+        .url("https://stage.mydomigo.com/api/trip-days/v1")
         .post(builder.build())
         .addHeader("Authorization", "Bearer $domigoToken")
+        .apply { if (deviceId.isNotEmpty()) addHeader("deviceId", deviceId) }
         .build()
     return try {
         val response = httpClient.newCall(request).execute()
@@ -2619,8 +2683,19 @@ private fun processWithLocalGeoJSON(lat: Double, lng: Double) {
         val county = detectCountyFromGeoJSON(stateFips, lat, lng)
         ?: return
     
+            // Saved county kisi aur state ki hai (county FIPS ke pehle 2 digit = state FIPS).
+            // Ye county change nahi, state change ke baad ka stale data hai: bina trip reseed karo.
+            val countyFromOtherState =
+                previousCountyFips.isNotEmpty() && !previousCountyFips.startsWith(stateFips)
+            if (countyFromOtherState) {
+                Log.w(TAG, "⚠️ Stale county from another state ($previousCountyName) - reseeding")
+                previousCityFips = ""
+                previousCityName = ""
+                previousCityEnterTime = 0L
+            }
+
             // FIRST TIME COUNTY SEED
-            if (previousCountyFips.isEmpty()) {
+            if (previousCountyFips.isEmpty() || countyFromOtherState) {
             
                 previousCountyFips = county.fips
                 previousCountyName = county.name
@@ -2787,6 +2862,12 @@ private fun processWithLocalGeoJSON(lat: Double, lng: Double) {
                 previousCountyEnterTime = stateTripEndTime
 
                 Log.d(TAG, "County seeded after state change: ${county.name}")
+            } else {
+                // Naye state me county nahi mili: pichhle state ki county mat rakho (warna
+                // "Chittenden, Georgia → Clayton, Georgia" jaisa galat county change banta hai)
+                previousCountyFips = ""
+                previousCountyName = ""
+                previousCountyEnterTime = 0L
             }
         }
         if (destinationCityOffline != null) {
@@ -2916,16 +2997,25 @@ private fun sendUsBoundaryTripsForStateChange(
         reverseGeocodeCityForStateChange(state, lat, lng, now, originLatSafe, originLngSafe)
     }
 
+    // Naye state ki county/city na mile to pichhle state wali saaf karo
     if (newCounty != null) {
         previousCountyFips = newCounty.fips
         previousCountyName = newCounty.name
         previousCountyEnterTime = now
+    } else {
+        previousCountyFips = ""
+        previousCountyName = ""
+        previousCountyEnterTime = 0L
     }
 
     if (newCity != null) {
         previousCityFips = newCity.fips
         previousCityName = newCity.name
         previousCityEnterTime = now
+    } else {
+        previousCityFips = ""
+        previousCityName = ""
+        previousCityEnterTime = 0L
     }
 }
 

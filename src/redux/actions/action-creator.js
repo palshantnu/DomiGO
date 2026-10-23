@@ -101,6 +101,7 @@ import EndPoints from '../../services/EndPoints';
 import { getTripService, getUserPersonalInfoService, updateUserPersonalInfoService, deleteAccountService } from '../../services/Services';
 import { CustomToast, jsonToFormData, sendDataToReducer } from '../../helpers/CommonHelpers';
 import { getAuthToken } from '../selectors/common';
+import { isInactiveDeviceResponse } from '../../helpers/deviceId';
 
 const CommonError = {
   message: 'Something Went Wrong',
@@ -236,7 +237,8 @@ export const ADDTRIP = (formData) => {
       });
 
       const response = await axiosinstance.post(
-        "trip-days",
+        // "trip-days",
+        "trip-days/v1",
         form,
         {
           headers: {
@@ -249,6 +251,15 @@ export const ADDTRIP = (formData) => {
       // console.log('hello')
       const responseJson = response.data;
       // console.log('responseJson==>', responseJson);
+
+      // Inactive phone: trip nahi bani, screen par success na dikhe
+      if (isInactiveDeviceResponse(responseJson)) {
+        dispatch({
+          type: ADD_TRIP_FAILURE,
+          payload: 'ADD_TRIP_FAILURE',
+        })
+        return Promise.reject(responseJson.message)
+      }
 
       if (response.message == 'Success') {
         dispatch({
@@ -281,6 +292,10 @@ export const ADDTRIP = (formData) => {
         payload: 'ADD_TRIP_FAILURE',
       })
       console.log('e----->', e);
+      // Inactive phone: trip nahi bani, screen par success na dikhe
+      if (isInactiveDeviceResponse(e?.response?.data)) {
+        return Promise.reject(e.response.data.message)
+      }
       return ({ response: e })
     }
   }

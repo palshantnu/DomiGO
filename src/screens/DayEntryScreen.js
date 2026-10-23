@@ -24,6 +24,7 @@ import { connect, useDispatch } from "react-redux";
 import Header from "../components/Header";
 import colors from "../theme/colors";
 import { CustomToast, GOOGLE_KEY } from "../helpers/CommonHelpers";
+import { ensureActiveDevice } from "../helpers/deviceIdentity";
 import {
     ADDTRIP,
     UPDATETRIP,
@@ -640,7 +641,7 @@ const DayEntryScreen = ({
 
     /* ---------------- SAVE ---------------- */
 
-    const handleSave = () => {
+    const handleSave = async () => {
 
         console.log({
             workLocationType,
@@ -728,6 +729,9 @@ const DayEntryScreen = ({
             ? isEdit ? UPDATETRIP(payload) : ADDTRIP(payload)
             // : isEdit ? UPDATEMISSINGDAY(payload) : ADDMISSINGDAY(payload);
             : isEdit ? UPDATETRIP(payload) : ADDTRIP(payload);
+
+        // Account doosre phone par active hai: naya entry nahi, "Use this device" popup
+        if (!isEdit && !(await ensureActiveDevice())) return;
 
         setLoading(true);
         dispatch(action)

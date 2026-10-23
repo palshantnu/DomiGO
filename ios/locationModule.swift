@@ -139,6 +139,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
   private let LAST_TRACKED_DATE_KEY = "LocationTracker_lastTrackedDate"
   // Account that owns the offline queue + persisted tracking state on this device.
   private let ACTIVE_USER_ID_KEY = "LocationTracker_activeUserId"
+  private let DEVICE_INACTIVE_KEY = "LocationTracker_deviceInactive"
 
   // MARK: - Real-time Check Properties
   private var lastRealTimeCheck: TimeInterval = 0
@@ -204,8 +205,33 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
       "onTripApiError",
       "onCityChangeDetected",
       "onCityChangeDebug",
-      "onBackgroundLocationProcessed"
+      "onBackgroundLocationProcessed",
+      "onDeviceInactive"
     ]
+  }
+
+  // MARK: - Active device check
+  // Server ne "This device is not active for this user." bola to true. Tab is phone se koi
+  // location/trip API call nahi jaati. UserDefaults me hai taaki app relaunch par bhi rahe.
+  private var deviceInactive: Bool {
+    get { defaults.bool(forKey: DEVICE_INACTIVE_KEY) }
+    set { defaults.set(newValue, forKey: DEVICE_INACTIVE_KEY) }
+  }
+
+  // DomiGo API response me inactive device message mila to tracking band karo aur JS ko batao
+  private func checkInactiveDevice(_ data: Data?) {
+    guard let data = data,
+      let text = String(data: data, encoding: .utf8),
+      text.range(of: "device is not active", options: .caseInsensitive) != nil
+    else { return }
+    let wasInactive = deviceInactive
+    deviceInactive = true
+    if wasInactive { return }
+    print("🚫 This device is not active for this user - stopping tracking")
+    DispatchQueue.main.async {
+      self.safeSendEvent(withName: "onDeviceInactive", body: [:])
+      self.stopLocationTracking()
+    }
   }
 
   private func safeSendEvent(withName name: String, body: Any!) {
@@ -458,11 +484,21 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     if let cityChange = config["cityChangeEventsEnabled"] as? Bool {
       self.cityChangeEventsEnabled = cityChange
     }
+    if let inactive = config["deviceInactive"] as? Bool {
+      self.deviceInactive = inactive
+    }
 
     print("📍 Config updated — mode: \(geofencingMode), country: \(geofencingCountry), cityChange: \(cityChangeEventsEnabled)")
 
     DispatchQueue.main.async {
       self.fetchLastStateFromAPI()
+    }
+  }
+
+  // v1 APIs (locations/v1, locations/hours/v1, trip-days/v1) ke liye active device header
+  private func applyDeviceIdHeader(_ request: inout URLRequest) {
+    if let deviceId = config["deviceId"] as? String, !deviceId.isEmpty {
+      request.setValue(deviceId, forHTTPHeaderField: "deviceId")
     }
   }
 
@@ -1013,6 +1049,8 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
       address: String
   ) {
 
+    if deviceInactive { return }
+
     guard let token = config["domigoToken"] as? String else {
 
         print("❌ No token for Hours API")
@@ -1021,7 +1059,8 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
 
       guard let url = URL(
           string:
-          "https://stage.mydomigo.com/api/locations/hours"
+          // "https://stage.mydomigo.com/api/locations/hours"
+          "https://stage.mydomigo.com/api/locations/hours/v1"
       ) else {
           return
       }
@@ -1050,6 +1089,8 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
           forHTTPHeaderField: "Authorization"
       )
 
+      applyDeviceIdHeader(&request)
+
       request.httpBody =
           try? JSONSerialization.data(
               withJSONObject: body
@@ -1058,6 +1099,8 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
       URLSession.shared.dataTask(
           with: request
       ) { data, response, error in
+
+          self.checkInactiveDevice(data)
 
           if let error = error {
 
@@ -1140,6 +1183,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
 
     let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
       guard let self = self else { return }
+      self.checkInactiveDevice(data)
 
       if let error = error {
         print("❌ Failed to fetch last state: \(error.localizedDescription)")
@@ -1423,6 +1467,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     lat: Double, lng: Double, city: String, state: String, address: String,
     isBackground: Bool = false
   ) {
+    if deviceInactive { return }
     guard let domigoToken = config["domigoToken"] as? String,
       let apiUrl = config["apiUrl"] as? String
     else {
@@ -1451,6 +1496,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     request.httpMethod = "POST"
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue("Bearer \(domigoToken)", forHTTPHeaderField: "Authorization")
+    applyDeviceIdHeader(&request)
 
     do {
       request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
@@ -1464,6 +1510,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
 
     let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
       guard let self = self else { return }
+      self.checkInactiveDevice(data)
 
       if let error = error {
         print("❌ API call failed: \(error.localizedDescription)")
@@ -1500,6 +1547,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     stateCode: String,
     countryCode: String
   ) {
+    if deviceInactive { return }
     let currentTimeMs = Date().timeIntervalSince1970 * 1000
     let stateKey = stateComparisonKey(state)
     let lastSentKey = stateComparisonKey(lastSentState)
@@ -1533,6 +1581,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     request.httpMethod = "POST"
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue("Bearer \(domigoToken)", forHTTPHeaderField: "Authorization")
+    applyDeviceIdHeader(&request)
 
     do {
       request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
@@ -1541,8 +1590,9 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
       return
     }
 
-    URLSession.shared.dataTask(with: request) { [weak self] _, response, error in
+    URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
       guard let self = self else { return }
+      self.checkInactiveDevice(data)
 
       if let error = error {
         print("❌ Location ping failed: \(error.localizedDescription)")
@@ -1763,13 +1813,15 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     startDate: TimeInterval? = nil,
     endDate: TimeInterval? = nil
   ) {
+    if deviceInactive { return }
     guard let domigoToken = config["domigoToken"] as? String else {
       print("❌ Domigo token not configured for trip API")
       return
     }
 
     let boundary = UUID().uuidString
-    guard let url = URL(string: "https://stage.mydomigo.com/api/trip-days") else {
+    // guard let url = URL(string: "https://stage.mydomigo.com/api/trip-days") else {
+    guard let url = URL(string: "https://stage.mydomigo.com/api/trip-days/v1") else {
       print("❌ Invalid trip API URL")
       return
     }
@@ -1777,6 +1829,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.setValue("Bearer \(domigoToken)", forHTTPHeaderField: "Authorization")
+    applyDeviceIdHeader(&request)
     request.setValue(
       "multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
@@ -1913,6 +1966,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
 
     let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
       guard let self = self else { return }
+      self.checkInactiveDevice(data)
 
       if let error = error {
         print("❌ Trip API error: \(error.localizedDescription)")
@@ -1960,7 +2014,8 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
           "state": stateId ?? "",
           "creationType": creationType ?? "automatic"
         ]
-        self.enqueueToOfflineQueue(queuePayload)
+        // Inactive phone ka data queue me nahi rakhna
+        if !self.deviceInactive { self.enqueueToOfflineQueue(queuePayload) }
       } else {
         print("✅ Trip API successful for \(kind) on date: \(date ?? "")")
         self.safeSendEvent(
@@ -2000,10 +2055,29 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     print("📦 Offline queue: enqueued event, queue size=\(queue.count)")
   }
 
+  // Network "connected" hone ke turant baad (jaise airplane mode hatate hi) request fail ho
+  // sakti hai. Pehle queue sirf disconnected -> connected par flush hoti thi, isliye wo trip
+  // agle network change tak padi rehti thi. Ab har location par (max har 60s) retry.
+  private var lastQueueFlushAttempt: TimeInterval = 0
+  private var isFlushingQueue = false
+
+  private func flushOfflineQueueIfDue() {
+    let now = Date().timeIntervalSince1970
+    guard isInternetAvailable(), now - lastQueueFlushAttempt >= 60 else { return }
+    lastQueueFlushAttempt = now
+    DispatchQueue.main.async {
+      self.flushOfflineQueue()
+    }
+  }
+
   private func flushOfflineQueue() {
-    guard var queue = defaults.array(forKey: OFFLINE_QUEUE_KEY) as? [[String: Any]], !queue.isEmpty
+    if deviceInactive { return }
+    if isFlushingQueue { return }
+    guard let queue = defaults.array(forKey: OFFLINE_QUEUE_KEY) as? [[String: Any]], !queue.isEmpty
     else { return }
     guard let domigoToken = config["domigoToken"] as? String, !domigoToken.isEmpty else { return }
+    isFlushingQueue = true
+    let flushedTimestamps = Set(queue.compactMap { $0["timestamp"] as? Double })
 
     print("📦 Offline queue: flushing \(queue.count) events")
     var remaining: [[String: Any]] = []
@@ -2018,9 +2092,11 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
       guard let payload = entry["payload"] as? [String: Any] else { continue }
 
       group.enter()
-      sendQueuedEntry(payload, token: domigoToken) { success in
+      sendQueuedEntry(payload, token: domigoToken) { success, networkError in
         if !success {
-          entry["retryCount"] = retryCount + 1
+          // Inactive ya network error par retry count mat badhao, entry waise hi rakho
+          // (ab har 60s retry hota hai; kamzor network par 5 tries me trip delete na ho)
+          if !self.deviceInactive && !networkError { entry["retryCount"] = retryCount + 1 }
           remaining.append(entry)
         }
         group.leave()
@@ -2028,25 +2104,34 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     }
 
     group.notify(queue: .main) {
-      self.defaults.set(remaining, forKey: self.OFFLINE_QUEUE_KEY)
+      // Flush ke dauraan queue me aayi nayi entries mat khona
+      let current = self.defaults.array(forKey: self.OFFLINE_QUEUE_KEY) as? [[String: Any]] ?? []
+      let addedDuringFlush = current.filter {
+        !flushedTimestamps.contains($0["timestamp"] as? Double ?? -1)
+      }
+      self.defaults.set(remaining + addedDuringFlush, forKey: self.OFFLINE_QUEUE_KEY)
       self.defaults.synchronize()
-      print("📦 Offline queue flush complete. Remaining: \(remaining.count)")
+      self.isFlushingQueue = false
+      print("📦 Offline queue flush complete. Remaining: \(remaining.count + addedDuringFlush.count)")
     }
   }
 
+  // completion(success, networkError): network error par retry count nahi badhta
   private func sendQueuedEntry(
-    _ payload: [String: Any], token: String, completion: @escaping (Bool) -> Void
+    _ payload: [String: Any], token: String, completion: @escaping (Bool, Bool) -> Void
   ) {
     let kind = payload["kind"] as? String ?? "missing"
     let boundary = UUID().uuidString
-    guard let url = URL(string: "https://stage.mydomigo.com/api/trip-days") else {
-      completion(false)
+    // guard let url = URL(string: "https://stage.mydomigo.com/api/trip-days") else {
+    guard let url = URL(string: "https://stage.mydomigo.com/api/trip-days/v1") else {
+      completion(false, false)
       return
     }
 
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    applyDeviceIdHeader(&request)
     request.setValue(
       "multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
@@ -2140,9 +2225,10 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     body.append("--\(boundary)--\r\n".data(using: .utf8)!)
     request.httpBody = body
 
-    URLSession.shared.dataTask(with: request) { _, response, error in
+    URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+      self?.checkInactiveDevice(data)
       if error != nil {
-        completion(false)
+        completion(false, true)
         return
       }
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -2150,7 +2236,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
       if success {
         print("✅ Offline queue entry sent successfully for date: \(payload["date"] as? String ?? "")")
       }
-      completion(success)
+      completion(success, false)
     }.resume()
   }
 
@@ -2400,6 +2486,12 @@ private func loadCityFeatures(stateName: String) -> [[String: Any]]? {
       previousCountyName = county.name
       previousCountyEnterTime = now
       print("📍 County seeded: \(county.name)")
+    } else {
+      // Naye state me county nahi mili: pichhle state ki county mat rakho, warna agli
+      // location par "Chittenden, Georgia → Clayton, Georgia" jaisa galat county change banta hai
+      previousCountyFips = ""
+      previousCountyName = ""
+      previousCountyEnterTime = 0
     }
 
     if let city = detectCityFromGeoJSON(stateName: state.name, lat: lat, lng: lng) {
@@ -2409,6 +2501,10 @@ private func loadCityFeatures(stateName: String) -> [[String: Any]]? {
         previousCity = city
       }
       print("🏙️ City seeded: \(city)")
+    } else {
+      // Same reason: pichhle state ki city naye state ke saath mix na ho
+      previousDetectedCity = ""
+      previousCityEnterTime = 0
     }
   }
 
@@ -2444,6 +2540,7 @@ private func loadCityFeatures(stateName: String) -> [[String: Any]]? {
       longitude: lng
       )
     checkAndSendHoursAPI(location: location)
+    flushOfflineQueueIfDue()
     guard let detectedMatch = detectStateFromGeoJSON(lat: lat, lng: lng)
     else {
       print("local_native: no state detected", lat, lng)
@@ -2523,8 +2620,18 @@ private func loadCityFeatures(stateName: String) -> [[String: Any]]? {
 loadCountyFeatures(stateFips: stateFips) // ✅ CORREC
         guard let county = detectCountyFromGeoJSON(stateFips: stateFips, lat: lat, lng: lng) else { return }
 print("📍 county: \(county)")
+        // Saved county kisi aur state ki hai (county FIPS ke pehle 2 digit = state FIPS).
+        // Ye county change nahi, state change ke baad ka stale data hai: bina trip reseed karo.
+        let countyFromOtherState =
+            !previousCountyFips.isEmpty && !previousCountyFips.hasPrefix(stateFips)
+        if countyFromOtherState {
+            print("⚠️ Stale county from another state (\(previousCountyName)) - reseeding")
+            previousDetectedCity = ""
+            previousCityEnterTime = 0
+        }
+
         // first time seed
-        if previousCountyFips.isEmpty {
+        if previousCountyFips.isEmpty || countyFromOtherState {
             previousCountyFips = county.fips
             previousCountyName = county.name
             if let detectedCity = detectCityFromGeoJSON(
@@ -2898,15 +3005,24 @@ print("📍 county: \(county)")
       )
     }
 
+    // Naye state ki county/city na mile to pichhle state wali saaf karo (origin values upar
+    // parameters me already pass ho chuki hain, reverse geocode wala path bhi unhi ko use karta hai)
     if let county = newCounty {
       previousCountyFips = county.fips
       previousCountyName = county.name
       previousCountyEnterTime = now
+    } else {
+      previousCountyFips = ""
+      previousCountyName = ""
+      previousCountyEnterTime = 0
     }
 
     if let city = newCity {
       previousDetectedCity = city
       previousCityEnterTime = now
+    } else {
+      previousDetectedCity = ""
+      previousCityEnterTime = 0
     }
   }
 

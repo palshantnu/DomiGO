@@ -1,42 +1,43 @@
-import { Alert, NativeModules, Platform } from 'react-native';
-import DeviceInfo from 'react-native-device-info';
+import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { setActiveDeviceService } from '../services/Services';
+import { getUserPersonalInfoService, setActiveDeviceService } from '../services/Services';
 import { CustomToast } from './CommonHelpers';
+import DomigoTracker from './MainTracker';
+import { showDeviceAlert } from '../components/DeviceAlertModal';
+import {
+  getDeviceId,
+  getDeviceIdForAuth,
+  isDeviceInactive,
+  setDeviceInactive,
+  setInactiveDeviceHandler,
+} from './deviceId';
+
+export { getDeviceId, getDeviceIdForAuth, isDeviceInactive };
 
 // Is phone ki ID jo login/"Use this device" ke time save hui thi.
 // AsyncStorage backup ke saath naye phone par restore ho jata hai, jabki
 // getDeviceId() naye phone par nayi ID deta hai. Dono alag = backup se restore.
 const SAVED_DEVICE_ID_KEY = 'DOMIGO_SAVED_DEVICE_ID';
 
+// Profile API (GET users/profile) me active device result.deviceId me aata hai
+const ACTIVE_DEVICE_KEYS = ['deviceId'];
+
+const PROMPTS = {
+  restored: {
+    icon: 'cloud-download-outline',
+    title: 'Restored from Backup',
+    message: 'We detected that you have restored from backup. Would you like to make this your active device?',
+  },
+  otherDevice: {
+    icon: 'phone-portrait-outline',
+    title: 'Active on Another Device',
+    message: 'Your account is currently active on another device. Would you like to make this your active device?',
+  },
+};
+
 let checkedThisSession = false;
-
-// Android: ANDROID_ID, iOS: identifierForVendor (ios/DeviceVendorId.m).
-// Dono har device par alag hote hain aur backup se restore nahi hote.
-// DeviceInfo.getUniqueId() iOS par NSUserDefaults me cache hota hai jo
-// restore ho jata hai, isliye wo yahan kaam nahi karta.
-export const getDeviceId = async () => {
-  try {
-    const id = Platform.OS === 'android'
-      ? await DeviceInfo.getAndroidId()
-      : await NativeModules.DeviceVendorId?.getVendorId();
-    return id && id !== 'unknown' ? id : null;
-  } catch (e) {
-    console.log('getDeviceId error', e);
-    return null;
-  }
-};
-
-// Login/Signup payload ke liye. Asli ID na mile to bhi API ko kuch bhejna hai.
-export const getDeviceIdForAuth = async () => {
-  const id = await getDeviceId();
-  if (id) return id;
-  try {
-    return await DeviceInfo.getUniqueId();
-  } catch (e) {
-    return 'unknown';
-  }
-};
+let promptVisible = false;
+let pendingPrompt = null;
 
 const saveDeviceId = async (id) => {
   if (!id) return;
@@ -47,46 +48,149 @@ const saveDeviceId = async (id) => {
   }
 };
 
-// Login/Signup successful hone par call karein (backend login par isi device ko
-// active maanta hai).
+// Login/Signup successful hone par call karein. Naya login = fresh start, isliye
+// inactive flag bhi hata dete hain (DomigoTracker start hone se pehle await karein).
 export const saveCurrentDeviceId = async () => {
-  saveDeviceId(await getDeviceId());
+  await setDeviceInactive(false);
+  await saveDeviceId(await getDeviceId());
 };
 
 const isApiSuccess = (response) => response?.data?.success !== false;
 
-const makeThisDeviceActive = async (deviceId) => {
+// Tracking sirf tab chalu karo jab user ne login se use enable kiya tha
+const restartTrackingIfEnabled = async () => {
   try {
+    if ((await AsyncStorage.getItem('DOMIGO_TRACKING_ENABLED')) === '1') {
+      DomigoTracker.startDomigoTracking();
+    }
+  } catch (e) {
+    console.log('restartTracking error', e);
+  }
+};
+
+// Ye phone inactive: native tracking band (koi location/trip nahi jaayegi)
+const goInactive = async () => {
+  await setDeviceInactive(true);
+  DomigoTracker.stopDomigoTracking();
+};
+
+const makeThisDeviceActive = async () => {
+  try {
+    const deviceId = await getDeviceIdForAuth();
     const response = await setActiveDeviceService(deviceId);
     if (!isApiSuccess(response)) {
       throw new Error(response?.data?.message);
     }
-    await saveDeviceId(deviceId);
-    Alert.alert(
-      'Success',
-      'Your device identifier has been successfully updated. This is now your active device.',
-      [{ text: 'OK' }],
-    );
+    await saveDeviceId(await getDeviceId());
+    await setDeviceInactive(false);
+    await restartTrackingIfEnabled();
+    showDeviceAlert({
+      icon: 'checkmark',
+      tone: 'success',
+      title: 'Success',
+      message: 'Your device identifier has been successfully updated. This is now your active device.',
+      buttons: [{ text: 'OK' }],
+    });
   } catch (e) {
     console.log('makeThisDeviceActive error', e);
-    // Save nahi kiya, isliye agli baar app khulne par popup dobara aayega
+    // Kuch save nahi hua, isliye agli baar popup dobara aayega
     CustomToast.show(
       e?.response?.data?.message || e?.message || 'Unable to update your device. Please try again.',
     );
   }
 };
 
-const showRestoredPrompt = (deviceId) => {
-  Alert.alert(
-    'Restored from Backup',
-    'We detected that you have restored from backup. Would you like to make this your active device?',
-    [
-      { text: 'Use this device', onPress: () => makeThisDeviceActive(deviceId) },
-      // User ne purana device chuna, is phone par dobara na poochein
-      { text: 'Keep old device', onPress: () => saveDeviceId(deviceId) },
+const keepOldDevice = async () => {
+  // Restore case me dobara "Restored from Backup" na poochein
+  await saveDeviceId(await getDeviceId());
+  await goInactive();
+  CustomToast.show('Location tracking and trip creation are paused on this device.');
+};
+
+const showDevicePrompt = (type) => {
+  if (promptVisible) return;
+  // Background me Alert nahi dikh sakta, app khulne par dikhayenge
+  if (AppState.currentState !== 'active') {
+    pendingPrompt = type;
+    return;
+  }
+  promptVisible = true;
+  const { icon, title, message } = PROMPTS[type];
+  const close = (fn) => () => {
+    promptVisible = false;
+    fn();
+  };
+  showDeviceAlert({
+    icon,
+    title,
+    message,
+    buttons: [
+      { text: 'Use this device', variant: 'primary', onPress: close(makeThisDeviceActive) },
+      { text: 'Keep old device', variant: 'secondary', onPress: close(keepOldDevice) },
     ],
-    { cancelable: false },
+  });
+};
+
+AppState.addEventListener('change', (state) => {
+  if (state === 'active' && pendingPrompt) {
+    const type = pendingPrompt;
+    pendingPrompt = null;
+    showDevicePrompt(type);
+  }
+});
+
+// Server ne "This device is not active for this user." bola (axios ya native se).
+// Pehli baar pata chalne par tracking band karke popup. "Keep old device" chun chuke
+// hain to baar-baar popup nahi.
+const onInactiveDeviceDetected = async () => {
+  const alreadyInactive = await isDeviceInactive();
+  await goInactive();
+  if (!alreadyInactive) showDevicePrompt('otherDevice');
+};
+
+setInactiveDeviceHandler(onInactiveDeviceDetected);
+
+// Trip create karne se pehle call karein. Inactive phone par popup dikhata hai aur
+// false return karta hai.
+export const ensureActiveDevice = async () => {
+  if (!(await isDeviceInactive())) return true;
+  showDevicePrompt('otherDevice');
+  return false;
+};
+
+const readActiveDeviceId = (profile) => {
+  const key = ACTIVE_DEVICE_KEYS.find(
+    (k) => profile && Object.prototype.hasOwnProperty.call(profile, k),
   );
+  if (!key) return undefined;
+  return profile[key] || null;
+};
+
+// Login ke baad: account kisi aur phone par active hai to popup
+export const checkActiveDeviceAfterLogin = async () => {
+  try {
+    const response = await getUserPersonalInfoService();
+    const activeId = readActiveDeviceId(response?.data?.result);
+    console.log('activeDeviceId from profile =>', activeId);
+
+    // Profile me field nahi: v1 API ka inactive error aate hi popup aa jaayega
+    if (activeId === undefined) return;
+
+    const currentId = await getDeviceIdForAuth();
+    if (activeId === currentId) return;
+
+    if (!activeId) {
+      // Account ka koi active device nahi: chupchaap isi ko active kar do
+      await setActiveDeviceService(currentId);
+      return;
+    }
+
+    // Tracking login par shuru ho chuki hai, jawab aane tak rok do
+    await goInactive();
+    showDevicePrompt('otherDevice');
+  } catch (e) {
+    console.log('checkActiveDeviceAfterLogin error', e);
+  }
 };
 
 // Logged-in user ke liye app start par ek baar call karein.
@@ -107,16 +211,12 @@ export const checkRestoredFromBackup = async () => {
   if (savedId === currentId) return;
 
   if (!savedId) {
-    // Is feature se pehle ke logged-in users: chupchaap isi device ko register
-    // karo, popup nahi. Fail hone par agli baar phir try hoga.
-    try {
-      const response = await setActiveDeviceService(currentId);
-      if (isApiSuccess(response)) await saveDeviceId(currentId);
-    } catch (e) {
-      console.log('silent active-device sync error', e);
-    }
+    // Is feature se pehle ke logged-in users: login jaisa hi check. Koi active device
+    // nahi to chupchaap ye active, doosra active hai to popup.
+    await saveDeviceId(currentId);
+    await checkActiveDeviceAfterLogin();
     return;
   }
 
-  showRestoredPrompt(currentId);
+  showDevicePrompt('restored');
 };

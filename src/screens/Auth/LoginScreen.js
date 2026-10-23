@@ -29,7 +29,7 @@ import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import auth from '@react-native-firebase/auth';
 import appleAuth, { AppleButton } from '@invertase/react-native-apple-authentication';
 import messaging from '@react-native-firebase/messaging';
-import { getDeviceIdForAuth, saveCurrentDeviceId } from "../../helpers/deviceIdentity";
+import { checkActiveDeviceAfterLogin, saveCurrentDeviceId } from "../../helpers/deviceIdentity";
 
 GoogleSignin.configure({
   webClientId: '354808270826-gns6qrt56geta1g46vv26j9l3n3jk415.apps.googleusercontent.com', // Firebase se
@@ -87,7 +87,9 @@ const LoginScreen = ({ navigation, signIn }) => {
       password: password.trim(),
       deviceType: Platform.OS === "ios" ? "ios" : "android", // 👈 add
       deviceToken: fcmtoken || "123456", // 👈 redux se aa raha hai
-      deviceId: await getDeviceIdForAuth(),
+      // deviceId nahi bhejte: backend login par active device overwrite kar deta hai, phir
+      // naye phone par popup nahi aata. Active device sirf "Use this device" (PATCH) se badalta hai.
+      // deviceId: await getDeviceIdForAuth(),
     };
     callLoginApi(signIn(data))
       .then(async (response) => {
@@ -100,6 +102,8 @@ const LoginScreen = ({ navigation, signIn }) => {
           console.log('response', response.token);
           await saveCurrentDeviceId();
           await AsyncStorage.setItem('DOMIGO_TRACKING_ENABLED', '1');
+          // Account doosre phone par active hai to popup + tracking nahi
+          await checkActiveDeviceAfterLogin();
           DomigoTracker.startDomigoTracking(response.token);
           // const { started } = await DomigoTracker.startDomigoTracking();
           navigation.reset({
@@ -162,7 +166,9 @@ const LoginScreen = ({ navigation, signIn }) => {
         name: user.displayName || "",
         deviceType: Platform.OS,
         deviceToken: fcmtoken || "123456",
-        deviceId: await getDeviceIdForAuth(),
+        // deviceId nahi bhejte: backend login par active device overwrite kar deta hai, phir
+        // naye phone par popup nahi aata. Active device sirf "Use this device" (PATCH) se badalta hai.
+        // deviceId: await getDeviceIdForAuth(),
       };
 
       console.log("Social Login Payload => ", payload);
@@ -184,6 +190,8 @@ const LoginScreen = ({ navigation, signIn }) => {
         "1"
       );
 
+      // Account doosre phone par active hai to popup + tracking nahi
+      await checkActiveDeviceAfterLogin();
       DomigoTracker.startDomigoTracking(response.token);
 
       navigation.reset({
@@ -254,7 +262,9 @@ const LoginScreen = ({ navigation, signIn }) => {
         name: user.displayName || "",
         deviceType: Platform.OS,
         deviceToken: fcmtoken || "123456",
-        deviceId: await getDeviceIdForAuth(),
+        // deviceId nahi bhejte: backend login par active device overwrite kar deta hai, phir
+        // naye phone par popup nahi aata. Active device sirf "Use this device" (PATCH) se badalta hai.
+        // deviceId: await getDeviceIdForAuth(),
       };
 
       const response = await callLoginApi(signIn(payload));
@@ -271,6 +281,8 @@ const LoginScreen = ({ navigation, signIn }) => {
         "1"
       );
 
+      // Account doosre phone par active hai to popup + tracking nahi
+      await checkActiveDeviceAfterLogin();
       DomigoTracker.startDomigoTracking(response.token);
 
       navigation.reset({

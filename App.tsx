@@ -16,6 +16,7 @@ import { NavigationContainer } from '@react-navigation/native';
 import { Provider } from 'react-redux';
 // import SplashScreen from 'react-native-splash-screen';
 import RootNavigator from './src/navigation';
+import DeviceAlertHost from './src/components/DeviceAlertModal';
 import colors from './src/theme/colors';
 import { store, persistor } from './src/redux/store';
 import { INIT_IAP } from './src/redux/actions/action-creator';
@@ -61,7 +62,8 @@ const offlineSendFn = async (event) => {
   payload.append('destinationLng', String(p.destinationLng || ''));
   payload.append('startDate', p.startDate || '');
   payload.append('endDate', p.endDate || '');
-  await axiosinstance.post('trip-days', payload, {
+  // await axiosinstance.post('trip-days', payload, {
+  await axiosinstance.post('trip-days/v1', payload, {
     headers: { 'Content-Type': 'multipart/form-data' },
   });
 };
@@ -255,6 +257,8 @@ function AppContent() {
       ]}
     >
       <RootNavigator />
+      {/* "Use this device / Keep old device" jaise device alerts */}
+      <DeviceAlertHost />
     </SafeAreaView>
   );
 }

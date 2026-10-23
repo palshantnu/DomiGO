@@ -5,6 +5,7 @@ import { GEOFENCING_MODE, GEOFENCING_COUNTRY, CITY_CHANGE_EVENTS_ENABLED } from 
 import LocalStateDetectionService from '../services/LocalStateDetectionService';
 import OfflineQueueService from '../services/OfflineQueueService';
 import axiosinstance from '../axios/axiosinstance';
+import { getDeviceIdForAuth, isDeviceInactive, triggerInactiveDevice } from './deviceId';
 import NetInfo from "@react-native-community/netinfo"
 
 // Check if native module is available
@@ -120,7 +121,9 @@ class DomigoTracker {
 
     try {
       // const TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOjEwLCJlbWFpbCI6ImFqYXlAZ21haWwuY29tIiwiaWF0IjoxNzYzOTgzODg5LCJleHAiOjE3NjQwMTI2ODl9.V6muZZvXTE-P8DUuxnzfuhFzjB41C0tj22IxWp3eMEI";
-      const API_URL = "https://stage.mydomigo.com/api/locations";
+      // const API_URL = "https://stage.mydomigo.com/api/locations";
+      const API_URL = "https://stage.mydomigo.com/api/locations/v1";
+      const deviceInactive = await isDeviceInactive();
 
       const config = {
         // 60s matches the native default; state-level detection doesn't need faster sampling.
@@ -128,6 +131,10 @@ class DomigoTracker {
         domigoToken: token || loginToken,
         userId: getUserIdFromToken(token || loginToken) || String(userData?.id ?? ''),
         apiUrl: API_URL,
+        // Native code v1 APIs par "deviceId" header me bhejta hai
+        deviceId: await getDeviceIdForAuth(),
+        // true = ye phone active nahi, native koi location/trip API call nahi karega
+        deviceInactive,
         geofencingMode: GEOFENCING_MODE,
         geofencingCountry: GEOFENCING_COUNTRY,
         // Gate city/county change detection. Must stay false until backend filter is live.
@@ -149,6 +156,12 @@ class DomigoTracker {
       }
       console.log('📍 Setting config for native module...', config);
       await NativeModules.LocationTracker.setConfig(config);
+
+      // Account doosre phone par active hai: is phone par tracking nahi
+      if (deviceInactive) {
+        console.log('📍 Device inactive - tracking not started');
+        return { started: false, subscriptions: [] };
+      }
 
       // Set up event listeners
       this.setupEventListeners();
@@ -299,6 +312,7 @@ class DomigoTracker {
   async createMissingDay() {
 
     // if(!this.previousState) return
+    if (await isDeviceInactive()) return
 
     const payload = new FormData()
 
@@ -309,7 +323,8 @@ class DomigoTracker {
     try {
 
       await axiosinstance.post(
-        "trip-days",
+        // "trip-days",
+        "trip-days/v1",
         payload,
         { headers: { 'Content-Type': 'multipart/form-data' } }
       )
@@ -351,6 +366,8 @@ class DomigoTracker {
     );
   }
   async _sendTripFromJS(change, location, destinationCity, originCity) {
+    // Inactive phone se trip nahi (offline queue me bhi nahi)
+    if (await isDeviceInactive()) return
     if (Date.now() - this.lastTripTime < 5000) {
       console.log("⚠️ duplicate trip prevented")
       return
@@ -396,7 +413,8 @@ class DomigoTracker {
 
     try {
 
-      await axiosinstance.post('trip-days', payload, {
+      // await axiosinstance.post('trip-days', payload, {
+      await axiosinstance.post('trip-days/v1', payload, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
 
@@ -458,6 +476,14 @@ class DomigoTracker {
           }
 
         }
+      })
+    );
+
+    // Native ko server se "This device is not active for this user." mila
+    this.subscriptions.push(
+      locationEventEmitter.addListener('onDeviceInactive', () => {
+        console.log('🚫 Device inactive (native)');
+        triggerInactiveDevice();
       })
     );
 

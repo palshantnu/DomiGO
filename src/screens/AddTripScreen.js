@@ -16,6 +16,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { SelectList } from "react-native-dropdown-select-list";
 import Header from "../components/Header";
 import { CustomToast, GOOGLE_KEY } from "../helpers/CommonHelpers";
+import { ensureActiveDevice } from "../helpers/deviceIdentity";
 import { connect, useDispatch } from "react-redux";
 import { ADDTRIP, GET_TRIP_DETAILS, GET_TRIP_MODE_LIST, GET_TRIP_TYPE_LIST, UPDATETRIP } from '../redux/actions/action-creator';
 import { useNavigation, useRoute } from "@react-navigation/native";
@@ -238,7 +239,7 @@ const AddTripScreen = ({
   };
 
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!validateFields()) return;
 
     const payload = createTripPayload();
@@ -247,6 +248,9 @@ const AddTripScreen = ({
     }
     console.log("FINAL PAYLOAD =>", payload);
     const action = isEdit ? UPDATETRIP(payload) : ADDTRIP(payload);
+
+    // Account doosre phone par active hai: naya trip nahi, "Use this device" popup
+    if (!isEdit && !(await ensureActiveDevice())) return;
 
     setIsLoading(true);
     dispatch(action).then(({ response }) => {

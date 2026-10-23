@@ -41,7 +41,8 @@ import { FEATURES } from '../config/featureAccess';
 import Geolocation from '@react-native-community/geolocation';
 import { GOOGLE_KEY } from "../helpers/CommonHelpers"
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { checkRestoredFromBackup } from '../helpers/deviceIdentity';
+import { checkRestoredFromBackup, ensureActiveDevice, getDeviceIdForAuth, isDeviceInactive } from '../helpers/deviceIdentity';
+import { isInactiveDeviceResponse, notifyIfInactiveDevice } from '../helpers/deviceId';
 
 
 
@@ -159,6 +160,9 @@ const HomeScreen = ({ GET_FINAL_YEAR_PROGRESS, GET_STATE_WISE_RESIDENCY, GET_COM
         setRefreshing(true);
 
         try {
+            // Account doosre phone par active hai: refresh nahi, "Use this device" popup
+            if (!(await ensureActiveDevice())) return;
+
             const allowed =
                 await canRefreshLocation();
 
@@ -198,8 +202,14 @@ const HomeScreen = ({ GET_FINAL_YEAR_PROGRESS, GET_STATE_WISE_RESIDENCY, GET_COM
                 const locationResponse =
                     await sendLocationAPI(finalLocation);
 
+                // Server ne reject kiya (HTTP 201 + success:false). Popup aa chuka hai; yahan
+                // success/modal nahi dikhana (iOS par modal ke saath Alert gayab ho jata hai)
+                if (isInactiveDeviceResponse(locationResponse)) return;
+
                 const hoursResponse =
                     await sendHoursLocationAPI(finalLocation);
+
+                if (isInactiveDeviceResponse(hoursResponse)) return;
 
                 if (hoursResponse) {
                     await increaseRefreshCount();
@@ -474,19 +484,24 @@ const HomeScreen = ({ GET_FINAL_YEAR_PROGRESS, GET_STATE_WISE_RESIDENCY, GET_COM
 
     const sendLocationAPI = async (location) => {
         console.log("SENDING 👉", location);
+        // Account doosre phone par active hai: is phone se location nahi
+        if (await isDeviceInactive()) return;
 
         try {
-            const res = await fetch("https://stage.mydomigo.com/api/locations", {
+            // const res = await fetch("https://stage.mydomigo.com/api/locations", {
+            const res = await fetch("https://stage.mydomigo.com/api/locations/v1", {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
                     "Authorization": `Bearer ${loginToken}`, // ✅ token added
+                    "deviceId": await getDeviceIdForAuth(),
                 },
                 body: JSON.stringify(location),
             });
 
             const data = await res.json();
             console.log("RESPONSE 👉", data);
+            notifyIfInactiveDevice(data);
 
             return data;
 
@@ -497,14 +512,17 @@ const HomeScreen = ({ GET_FINAL_YEAR_PROGRESS, GET_STATE_WISE_RESIDENCY, GET_COM
 
 
     const sendHoursLocationAPI = async (location) => {
+        if (await isDeviceInactive()) return null;
         try {
             const res = await fetch(
-                "https://stage.mydomigo.com/api/locations/hours",
+                // "https://stage.mydomigo.com/api/locations/hours",
+                "https://stage.mydomigo.com/api/locations/hours/v1",
                 {
                     method: "POST",
                     headers: {
                         "Content-Type": "application/json",
                         "Authorization": `Bearer ${loginToken}`,
+                        "deviceId": await getDeviceIdForAuth(),
                     },
                     body: JSON.stringify(location),
                 }
@@ -513,6 +531,7 @@ const HomeScreen = ({ GET_FINAL_YEAR_PROGRESS, GET_STATE_WISE_RESIDENCY, GET_COM
             const data = await res.json();
 
             console.log("HOURS API RESPONSE =>", data);
+            notifyIfInactiveDevice(data);
 
             return data;
         } catch (e) {
