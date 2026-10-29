@@ -338,8 +338,8 @@ export const UPDATETRIP = (formData) => {
 
           }
 
-        } else {
-
+        } else if (formData[key] !== null && formData[key] !== undefined) {
+          // FormData null ko "null" text bana deta hai, isliye khaali value nahi bhejte
           form.append(key, formData[key]);
 
         }

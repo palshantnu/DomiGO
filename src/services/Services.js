@@ -33,5 +33,14 @@ export const changePasswordService = (data) => axiosinstance.patch(EndPoints.cha
 export const getFamilyMemberService = (token) => 
   axiosinstance.get(`${EndPoints.getFamilyMember}/${token}`)
 
-export const getTripService = () => 
+export const getTripService = () =>
   axiosinstance.get(`${EndPoints.tripList}`)
+
+export const getTaxProfileService = (year) =>
+  axiosinstance.get(EndPoints.taxProfile, { params: { year } })
+
+export const updateTaxProfileService = (data) =>
+  axiosinstance.put(EndPoints.taxProfile, data)
+
+export const getTaxReportService = (year) =>
+  axiosinstance.get(EndPoints.taxReport, { params: { year } })

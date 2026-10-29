@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import { View, Text, FlatList, StyleSheet, TouchableOpacity } from 'react-native';
 import dayjs from 'dayjs';
 import Header from '../components/Header';
@@ -152,15 +153,26 @@ const StateTripsScreen = ({ route, GET_STATE_WISE_TRIPS, navigation, stateWiseTr
 
 
 
-    useEffect(() => {
-        const today = new Date();
-        // const { start, end } = getCurrentWeekDates();
+    // Har focus par reload: edit karke wapas aane par updated list dikhe
+    useFocusEffect(
+        useCallback(() => {
+            GET_STATE_WISE_TRIPS({ state: state });
+        }, [state])
+    );
 
-        // GET_STATE_WISE_TRIPS({ start, end });;
-        // GET_STATE_WISE_TRIPS({ start, end });;
-        GET_STATE_WISE_TRIPS({ state: state });
-    }, []);
 
+    const isTripKind = (item) =>
+        item?.kind == 'trip' || item?.kind == 'city_change' || item?.kind == 'county_change';
+
+    // Missing/starting day ek calendar date hai → sirf YYYY-MM-DD part ko local date maan ke dikhao
+    // (warna UTC midnight device timezone me ek din peeche chala jaata hai). Trip timestamps device timezone me.
+    const formatItemDate = (item, dateStr, format) => {
+        if (!dateStr) return '';
+        if (!isTripKind(item)) {
+            return dayjs(String(item?.date || dateStr).split('T')[0]).format(format);
+        }
+        return dayjs(dateStr).format(format);
+    };
 
     const stateName = trips?.[0]?.destinationState ?? 'State';
 
@@ -290,8 +302,8 @@ const StateTripsScreen = ({ route, GET_STATE_WISE_TRIPS, navigation, stateWiseTr
 
                                         <View style={styles.cardFooter}>
                                             <Text style={styles.date}>
-                                                {dayjs(item.startDate).format('DD MMM')} –{' '}
-                                                {dayjs(item.endDate).format('DD MMM YYYY')}
+                                                {formatItemDate(item, item.startDate, 'DD MMM')} –{' '}
+                                                {formatItemDate(item, item.endDate, 'DD MMM YYYY')}
                                             </Text>
                                             <View style={styles.typeRow}>
                                                 <Ionicons

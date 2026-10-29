@@ -753,44 +753,34 @@ function CalendarScreen({ navigation, GET_MONTH_WISE_TIMELINE, GET_WEEK_WISE_TIM
 
   // }, []);
 
-  useEffect(() => {
-    const today = new Date();
-    const { start, end } = getCurrentWeekDates();
-    GET_MISSING_ACTIVITY_LIST()
-    if (selectedTab === 'Month') {
-      GET_MONTH_WISE_TIMELINE({
-        month: today.getMonth() + 1, // JS months 0-based
-        year: today.getFullYear(),
-      });
-    }
-
-    if (selectedTab === 'Week') {
-      GET_WEEK_WISE_TIMELINE({ start, end });
-      GET_WEEK_WISE_LOCATION({ start, end });
-    }
-
-    if (selectedTab === 'Year') {
-      GET_YEAR_WISE_TIMELINE({ year: selectedYear });
-      GET_YEAR_WISE_LOCATION({ year: selectedYear });
-    }
-
-  }, [selectedTab, selectedYear]);
+  // Focus par bhi data dobara lao: Calendar tab me mounted rehti hai, isliye pehle sirf pehli
+  // baar / tab badalne par load hota tha. Home ka pull-to-refresh ya nayi trip/location ke baad
+  // wapas aane par purana data dikhta tha jab tak yaha pull-to-refresh na karo.
+  const visibleMonthRef = useRef(visibleMonth);
+  visibleMonthRef.current = visibleMonth;
 
   useFocusEffect(
     React.useCallback(() => {
-      // const today = new Date();
-      // const { start, end } = getCurrentWeekDates();
-
-      // GET_WEEK_WISE_TIMELINE({ start, end });
-      // GET_WEEK_WISE_LOCATION({ start, end });
-      // GET_YEAR_WISE_TIMELINE({ year: selectedYear });
-      // GET_YEAR_WISE_LOCATION({ year: selectedYear });
-      // GET_MONTH_WISE_TIMELINE({
-      //   month: today.getMonth() + 1, // JS months 0-based
-      //   year: today.getFullYear(),
-      // });
+      const { start, end } = getCurrentWeekDates();
       GET_MISSING_ACTIVITY_LIST();
-    }, [])
+
+      if (selectedTab === 'Month') {
+        GET_MONTH_WISE_TIMELINE({
+          month: visibleMonthRef.current.month,
+          year: visibleMonthRef.current.year,
+        });
+      }
+
+      if (selectedTab === 'Week') {
+        GET_WEEK_WISE_TIMELINE({ start, end });
+        GET_WEEK_WISE_LOCATION({ start, end });
+      }
+
+      if (selectedTab === 'Year') {
+        GET_YEAR_WISE_TIMELINE({ year: selectedYear });
+        GET_YEAR_WISE_LOCATION({ year: selectedYear });
+      }
+    }, [selectedTab, selectedYear])
   );
 
   const onYearSelect = (year) => {
@@ -1244,11 +1234,22 @@ function CalendarScreen({ navigation, GET_MONTH_WISE_TIMELINE, GET_WEEK_WISE_TIM
     return grouped;
   };
 
-  const getWeekCalendarData = (weekResult = {}) => {
-    return Object.keys(weekResult)
+  const getWeekCalendarData = (weekResult = {}, locationsByDate = {}) => {
+    // Locations wale din bhi list me aaye: pehle sirf trip/missing wale din bante the, isliye
+    // jis din sirf locations thi wo "All Locations" me dikhti hi nahi thi
+    const showLocations = selectedFilter === "LOCATIONS" || selectedFilter === "ALL";
+    const dates = new Set(Object.keys(weekResult));
+    if (showLocations) {
+      Object.keys(locationsByDate).forEach(date => {
+        if (locationsByDate[date]?.length) dates.add(date);
+      });
+    }
+
+    return [...dates]
       .sort((a, b) => parseLocalDate(a) - parseLocalDate(b))
       .map(date => {
-        const { trips, cityChanges, countyChanges, latestMissing } = normalizeDayData(weekResult[date]);
+        const { trips, cityChanges, countyChanges, latestMissing } = normalizeDayData(weekResult[date] || []);
+        const hasLocations = showLocations && (locationsByDate[date]?.length || 0) > 0;
 
         let filteredTrips = [];
         if (selectedFilter === "TRIP") {
@@ -1269,7 +1270,7 @@ function CalendarScreen({ navigation, GET_MONTH_WISE_TIMELINE, GET_WEEK_WISE_TIM
 
         // 🔥 agar na trip hai na missing → skip
         // if (trips.length === 0 && !latestMissing) return null;
-        if (filteredTrips.length === 0 && !latestMissing) return null;
+        if (filteredTrips.length === 0 && !latestMissing && !hasLocations) return null;
 
 
         const labels = formatDateLabel(date);
@@ -1438,7 +1439,16 @@ function CalendarScreen({ navigation, GET_MONTH_WISE_TIMELINE, GET_WEEK_WISE_TIM
   const normalizeYearData = (fixedYearWiseTimeline = {}, normalizedYearLocation = {}) => {
     const normalized = {};
 
-    Object.entries(fixedYearWiseTimeline).forEach(([date, items]) => {
+    // Sirf locations wale din bhi shaamil karo: pehle sirf trip/missing wale din aate the, isliye
+    // jis hafte sirf locations thi uska week card banta hi nahi tha
+    const timelineWithLocationDays = { ...fixedYearWiseTimeline };
+    Object.keys(normalizedYearLocation).forEach(date => {
+      if (normalizedYearLocation[date]?.length && !timelineWithLocationDays[date]) {
+        timelineWithLocationDays[date] = [];
+      }
+    });
+
+    Object.entries(timelineWithLocationDays).forEach(([date, items]) => {
       normalized[date] = {
         trips: [],
         activity: null,
@@ -1592,12 +1602,20 @@ function CalendarScreen({ navigation, GET_MONTH_WISE_TIMELINE, GET_WEEK_WISE_TIM
 
 
 
+  // const weekLocationData = normalizeLocationData(weekWiseLocation);
+  const weekLocationData = useMemo(() => {
+    return normalizeLocationData(
+      weekWiseLocation
+    );
+  }, [weekWiseLocation]);
+
   // const regulatoryCalendar = getWeekCalendarData(weekWiseTimeline);
   const regulatoryCalendar = useMemo(() => {
     return getWeekCalendarData(
-      fixedWeekWiseTimeline
+      fixedWeekWiseTimeline,
+      weekLocationData
     );
-  }, [weekWiseTimeline, selectedFilter]);
+  }, [weekWiseTimeline, weekLocationData, selectedFilter]);
 
   // console.log(
   //   "Week Keys =>",
@@ -1605,12 +1623,6 @@ function CalendarScreen({ navigation, GET_MONTH_WISE_TIMELINE, GET_WEEK_WISE_TIM
   // );
 
   console.log('regulatoryCalendar', regulatoryCalendar);
-  // const weekLocationData = normalizeLocationData(weekWiseLocation);
-  const weekLocationData = useMemo(() => {
-    return normalizeLocationData(
-      weekWiseLocation
-    );
-  }, [weekWiseLocation]);
 
   // const normalizedYearLocation = useMemo(() => {
   //   return normalizeLocationData(yearWiseLocation);

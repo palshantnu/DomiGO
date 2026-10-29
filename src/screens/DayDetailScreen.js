@@ -29,16 +29,37 @@ function DayDetailScreen({
   // console.log("DATE TEST => ", new Date().toString());
 
 
-  const formatLocalDate = (dateStr) => {
-  if (!dateStr) return "";
-
-  return new Date(dateStr).toLocaleDateString("en-US", {
+  const DATE_FORMAT = {
     weekday: "short",
     month: "short",
     day: "numeric",
     year: "numeric",
-  });
-};
+  };
+
+  // Calendar date (YYYY-MM-DD part) ko device ke local date ki tarah parse karo,
+  // taaki UTC midnight ki wajah se ek din peeche na chala jaaye (Calendar/DayEntry jaisa)
+  const parseCalendarDate = (dateStr) => {
+    if (!dateStr) return null;
+    const [y, m, d] = String(dateStr).split("T")[0].split("-").map(Number);
+    const dateObj = new Date(y, m - 1, d);
+    return isNaN(dateObj) ? null : dateObj;
+  };
+
+  const isTripKind = (tripDay) =>
+    tripDay?.kind == "trip" || tripDay?.kind == "city_change" || tripDay?.kind == "county_change";
+
+  const formatLocalDate = (dateStr, tripDay) => {
+    if (!dateStr) return "";
+
+    // Missing/starting day ek calendar date hai → timezone convert nahi karna
+    if (!isTripKind(tripDay)) {
+      const dateObj = parseCalendarDate(tripDay?.date || dateStr);
+      return dateObj ? dateObj.toLocaleDateString("en-US", DATE_FORMAT) : "";
+    }
+
+    // Trip ke real timestamps → device timezone me dikhao
+    return new Date(dateStr).toLocaleDateString("en-US", DATE_FORMAT);
+  };
 
   const timelineData = [
     { icon: "home-outline", time: "08:00 AM", place: "Los Angeles, CA", desc: "Departed from home" },
@@ -85,7 +106,8 @@ function DayDetailScreen({
     const dateStr = tripDay?.date;
     if (!dateStr) return tripDay?.typeOfDay?.name;
   
-    const d = new Date(dateStr);
+    const d = parseCalendarDate(dateStr);
+    if (!d) return tripDay?.typeOfDay?.name;
     const day = d.getDay();
   
     // ✅ Weekend
@@ -134,9 +156,9 @@ console.log("NOW", new Date().toString());
             </View>
             {/* <Text style={styles.tripDate}>{new Date(TripSummaryDetails?.tripDay?.startDate).toDateString()} - {new Date(TripSummaryDetails?.tripDay?.endDate).toDateString()}</Text> */}
             <Text style={styles.tripDate}>
-              {formatLocalDate(TripSummaryDetails?.tripDay?.startDate)}
+              {formatLocalDate(TripSummaryDetails?.tripDay?.startDate, TripSummaryDetails?.tripDay)}
               {" - "}
-              {formatLocalDate(TripSummaryDetails?.tripDay?.endDate)}
+              {formatLocalDate(TripSummaryDetails?.tripDay?.endDate, TripSummaryDetails?.tripDay)}
             </Text>
             {/* <Text style={styles.tripDate}>{new Date(TripSummaryDetails?.tripDay?.date).toDateString()}</Text> */}
             {TripSummaryDetails?.tripDay?.creationType && (

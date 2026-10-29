@@ -186,6 +186,11 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
         // Account that owns the offline queue + persisted tracking state on this device.
         private const val PREF_ACTIVE_USER_ID = "domigo_active_user_id"
         private const val PREF_DEVICE_INACTIVE = "domigo_device_inactive"
+        // Backup: user ka last confirmed state (JSON). resetUserTrackingData() isse clear NAHI karta,
+        // taaki tracking state reset hone ke baad (logout/login, device switch) state change miss na ho.
+        private const val PREF_LAST_CONFIRMED_STATE = "domigo_last_confirmed_state"
+        // "userId|yyyy-MM-dd": is user ka aaj ka starting day ban chuka hai (din me ek hi baar bane)
+        private const val PREF_LAST_MISSING_DAY = "domigo_last_missing_day"
         private const val INACTIVE_DEVICE_MESSAGE = "device is not active"
         
     }
@@ -208,7 +213,7 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
             }
             // The offline queue and persisted state are device-wide. If a different account
             // (or an unknown owner) logs in, drop them so old events are never posted with
-            // the new user's token. Must run before backfillMissingDays().
+            // the new user's token.
             if (config.hasKey("userId")) {
                 val userId = config.getString("userId") ?: ""
                 val storedUserId = prefs.getString(PREF_ACTIVE_USER_ID, "") ?: ""
@@ -246,7 +251,8 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
 
             Log.d(TAG, "Config updated - Interval: $locationInterval, Mode: $geofencingMode, Country: $geofencingCountry, CityChange: $cityChangeEventsEnabled")
 
-            backfillMissingDays()
+            // Phone band / logout wale beech ke dinon ka missing day apne aap NAHI banta (pehle
+            // backfillMissingDays() banata tha). Wo din calendar par "Add Starting Location Info" se add hote hain.
         } catch (e: Exception) {
             Log.e(TAG, "Error setting config: ${e.message}")
             }
@@ -330,6 +336,20 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
         resetUserTrackingData()
         domigoToken = ""
         prefs.edit().remove(PREF_ACTIVE_USER_ID).apply()
+    }
+
+    // "Use this device" par JS call karta hai. Is phone ka saved state purana hai (beech me doosre
+    // phone ne trips bana di hongi), use rakha to wahi trip dobara banti. Isliye state + backup
+    // saaf karo, taaki agli location sirf seed ho. Offline queue (is phone ki apni entries) rehti hai.
+    @ReactMethod
+    fun resetForDeviceSwitch() {
+        Log.d(TAG, "resetForDeviceSwitch called")
+        val queue = prefs.getString(OFFLINE_QUEUE_KEY, null)
+        resetUserTrackingData()
+        prefs.edit().apply {
+            if (queue != null) putString(OFFLINE_QUEUE_KEY, queue)
+            remove(PREF_LAST_CONFIRMED_STATE)
+        }.commit()
     }
 
     private fun resetUserTrackingData() {
@@ -1973,6 +1993,8 @@ private fun sendEntryFormData(
         put("kind", kind)
         put("date", date ?: "")
         put("originCity", originCity ?: "")
+        put("originCounty", originCounty ?: "")
+        put("destinationCounty", destinationCounty ?: "")
         put("originState", originState ?: "")
         put("originLat", originLat ?: 0.0)
         put("originLng", originLng ?: 0.0)
@@ -2030,12 +2052,35 @@ private fun sendEntryFormData(
 
 
 
-fun createMissingDay() {
+private fun missingDayMarker(): String {
+    val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+    return "${prefs.getString(PREF_ACTIVE_USER_ID, "") ?: ""}|$today"
+}
+
+// Din ki pehli location par aaj ka starting day (agar abhi tak nahi bana) — signup / login wale
+// din bhi raat 12 baje ka wait nahi. Midnight alarm ko yaha se reschedule nahi karte.
+private fun ensureTodaysMissingDay() {
+    if (prefs.getString(PREF_LAST_MISSING_DAY, null) == missingDayMarker()) return
+    createMissingDay(rescheduleAlarm = false)
+}
+
+@Synchronized
+fun createMissingDay(rescheduleAlarm: Boolean = true) {
+  try {
+    // Sirf tab jab user logged in hai aur is phone par tracking chal rahi hai. Logout / tracking
+    // band / inactive phone par koi starting day nahi banta — user calendar se khud add karega.
+    if (domigoToken.isEmpty() || !isTracking || deviceInactive) {
+        Log.d(TAG, "⏸️ Missing day skipped — not logged in / tracking off / inactive device")
+        return
+    }
 
     if (previousStateCode.isNullOrEmpty()) {
         Log.d(TAG, "❌ Missing day skipped: state not available")
         return
     }
+
+    // Aaj ka pehle hi ban chuka (location tick ya alarm se) → dobara nahi
+    if (prefs.getString(PREF_LAST_MISSING_DAY, null) == missingDayMarker()) return
 
     val today = SimpleDateFormat(
         "yyyy-MM-dd",
@@ -2080,8 +2125,11 @@ fun createMissingDay() {
         destinationLng = null
     )
 
-    // 🔁 Next day ke liye alarm dobara lagao
-    scheduleMidnightMissingDay()
+    prefs.edit().putString(PREF_LAST_MISSING_DAY, missingDayMarker()).apply()
+  } finally {
+    // 🔁 Next day ke liye alarm dobara lagao (skip hone par bhi, warna agla alarm lagta hi nahi tha)
+    if (rescheduleAlarm) scheduleMidnightMissingDay()
+  }
 }
 
 // ==================== State Persistence (Gap 1) ====================
@@ -2105,8 +2153,107 @@ private fun saveStateToPrefs() {
         putLong(PREF_PREV_CITY_ENTER, previousCityEnterTime)
         putString(PREF_LAST_TRACKED_DATE,
             SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()))
+
+        val activeUserId = prefs.getString(PREF_ACTIVE_USER_ID, "") ?: ""
+        if (previousStateName.isNotEmpty() && activeUserId.isNotEmpty()) {
+            putString(PREF_LAST_CONFIRMED_STATE, JSONObject().apply {
+                put("userId", activeUserId)
+                put("state", previousStateName)
+                put("stateCode", previousStateCode)
+                put("city", previousCity)
+                put("cityName", previousCityName)
+                put("cityFips", previousCityFips)
+                put("cityEnterTime", previousCityEnterTime)
+                put("lat", previousLat ?: 0.0)
+                put("lng", previousLng ?: 0.0)
+                put("enterTime", previousEnterTime)
+                put("countyFips", previousCountyFips)
+                put("countyName", previousCountyName)
+                put("countyEnterTime", previousCountyEnterTime)
+            }.toString())
+        }
         apply()
     }
+}
+
+// Backup mechanism: tracking state khali hai (reset / logout-login / app data reset) lekin isi
+// user ka last confirmed state kisi aur state ka hai → beech ka cross-border trip miss ho gaya.
+// Normal state change jaisa hi trip + county_change + city_change yaha bana do.
+private fun createMissedTripFromBackupIfNeeded(match: StateMatch, lat: Double, lng: Double, now: Long) {
+    val detectedState = match.name
+    val activeUserId = prefs.getString(PREF_ACTIVE_USER_ID, "") ?: ""
+    if (activeUserId.isEmpty()) return
+    val backup = try {
+        JSONObject(prefs.getString(PREF_LAST_CONFIRMED_STATE, null) ?: return)
+    } catch (e: Exception) {
+        return
+    }
+    if (backup.optString("userId") != activeUserId) return
+    val backupState = backup.optString("state")
+    if (backupState.isBlank() || backupState.trim().equals(detectedState.trim(), ignoreCase = true)) return
+
+    Log.d(TAG, "🛟 Backup: missed state change $backupState → $detectedState - creating trip")
+
+    // Origin values backup se restore karo, taaki county/city change helpers sahi origin use karein
+    previousStateName = backupState
+    previousStateCode = backup.optString("stateCode")
+    previousCity = backup.optString("city")
+    previousCityName = backup.optString("cityName")
+    previousCityFips = backup.optString("cityFips")
+    previousCityEnterTime = backup.optLong("cityEnterTime", 0L)
+    previousLat = backup.optDouble("lat", 0.0).takeIf { it != 0.0 }
+    previousLng = backup.optDouble("lng", 0.0).takeIf { it != 0.0 }
+    previousEnterTime = backup.optLong("enterTime", 0L)
+    previousCountyFips = backup.optString("countyFips")
+    previousCountyName = backup.optString("countyName")
+    previousCountyEnterTime = backup.optLong("countyEnterTime", 0L)
+
+    val originCity = previousCityName.ifBlank { previousCity }.ifBlank { backupState }
+    val originLat = previousLat
+    val originLng = previousLng
+    val tripStartTime = when {
+        previousCityEnterTime > 0L -> previousCityEnterTime
+        previousEnterTime > 0L -> previousEnterTime
+        else -> now
+    }
+
+    if (match.countryCode == "US") {
+        sendUsBoundaryTripsForStateChange(match, lat, lng, now)
+    }
+
+    sendEntryFormData(
+        kind = "trip",
+        date = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()),
+        typeOfDayId = null,
+        isCommissionDay = false,
+        isRemoteWork = false,
+        remoteHours = 0,
+        isTravelling = true,
+        tripTypeId = 1,
+        tripModeId = 1,
+        confirmationNo = "",
+        vendor = "",
+        hasProof = false,
+        proofType = "other",
+        notes = "",
+        creationType = "automatic",
+        remoteLocation = "",
+        state = null,
+        isUpdated = false,
+        originCity = originCity,
+        originState = backupState,
+        originLat = originLat,
+        originLng = originLng,
+        destinationCity = detectCityFromGeoJSON(detectedState, lat, lng)?.name ?: detectedState,
+        destinationState = detectedState,
+        destinationLat = lat,
+        destinationLng = lng,
+        startDate = tripStartTime,
+        endDate = now
+    )
+
+    // Purane state ka city mat rakho; first-time init naye state ki city seed karega
+    previousCity = ""
 }
 
 private fun loadStateFromPrefs() {
@@ -2142,15 +2289,23 @@ private fun enqueueToOfflineQueue(payload: JSONObject) {
         Log.d(TAG, "Offline queue: no active user, event not queued")
         return
     }
-    try {
+    // flush bhi isi lock me queue likhta hai — dono ek saath likhenge to entry gum ho sakti hai
+    try { synchronized(this) {
         val raw = prefs.getString(OFFLINE_QUEUE_KEY, "[]") ?: "[]"
         val queue = JSONArray(raw)
         // 🚫 DUPLICATE QUEUE CHECK
-        val newKey = payload.optString("originState") + "_" + payload.optString("destinationState")
+        // Sirf bilkul same entry (kind + origin/destination + time) ko duplicate maano. Pehle key
+        // sirf "originState_destinationState" thi, isliye ek hi state ke andar ka doosra county/city
+        // change ya same route ki doosri trip offline queue me aate hi drop ho jaati thi.
+        fun queueKey(p: JSONObject) = listOf(
+            "kind", "date", "originState", "originCity", "originCounty",
+            "destinationState", "destinationCity", "destinationCounty", "state", "startDate", "endDate"
+        ).joinToString("_") { p.optString(it) }
+        val newKey = queueKey(payload)
 
         for (i in 0 until queue.length()) {
             val existing = queue.getJSONObject(i).getJSONObject("payload")
-            val existingKey = existing.optString("originState") + "_" + existing.optString("destinationState")
+            val existingKey = queueKey(existing)
 
             if (existingKey == newKey) {
                 Log.d(TAG, "🚫 Duplicate queue skipped")
@@ -2163,9 +2318,9 @@ private fun enqueueToOfflineQueue(payload: JSONObject) {
             put("timestamp", System.currentTimeMillis())
         }
         queue.put(entry)
-        prefs.edit().putString(OFFLINE_QUEUE_KEY, queue.toString()).apply()
+        prefs.edit().putString(OFFLINE_QUEUE_KEY, queue.toString()).commit()
         Log.d(TAG, "Offline queue: enqueued event, queue size=${queue.length()}")
-    } catch (e: Exception) {
+    } } catch (e: Exception) {
         Log.w(TAG, "Offline queue: enqueue failed", e)
     }
 }
@@ -2176,10 +2331,15 @@ private fun flushOfflineQueue() {
         val raw = prefs.getString(OFFLINE_QUEUE_KEY, "[]") ?: "[]"
         val queue = JSONArray(raw)
         if (queue.length() == 0) return
+        // Offline hain to bhejne ki koshish hi mat karo. Pehle har location tick par fail hone se
+        // retryCount badhta tha aur ~5 tick (kuch minute) offline rehne par queued trips delete ho jaati thi.
+        if (!isInternetAvailable() || domigoToken.isEmpty()) return
         Log.d(TAG, "Offline queue: flushing ${queue.length()} events")
+        val flushedTimestamps = mutableSetOf<Long>()
         val remaining = JSONArray()
         for (i in 0 until queue.length()) {
             val entry = queue.getJSONObject(i)
+            flushedTimestamps.add(entry.optLong("timestamp"))
             val payload = entry.getJSONObject("payload")
             val retryCount = entry.getInt("retryCount")
             if (retryCount >= MAX_OFFLINE_RETRIES) {
@@ -2187,22 +2347,34 @@ private fun flushOfflineQueue() {
                 continue
             }
             // Inactive hone par baaki entries waise hi rakho (retry count mat badhao)
-            val success = if (deviceInactive) false else sendQueuedEntry(payload)
-            if (!success) {
-                if (!deviceInactive) entry.put("retryCount", retryCount + 1)
+            val status = if (deviceInactive) 0 else sendQueuedEntry(payload)
+            if (status !in 200..299) {
+                // Network error (0), server down (5xx), token expire (401), timeout/rate-limit:
+                // entry ki galti nahi → retry count mat badhao. Sirf baaki 4xx count hote hain.
+                val transientFailure = status == 0 || status >= 500 || status in listOf(401, 408, 429)
+                if (!deviceInactive && !transientFailure) entry.put("retryCount", retryCount + 1)
                 remaining.put(entry)
             }
         }
-        prefs.edit().putString(OFFLINE_QUEUE_KEY, remaining.toString()).apply()
+        // Flush ke dauraan (doosre thread se) queue me aayi nayi entries mat khona
+        synchronized(this) {
+            val current = JSONArray(prefs.getString(OFFLINE_QUEUE_KEY, "[]") ?: "[]")
+            for (i in 0 until current.length()) {
+                val entry = current.getJSONObject(i)
+                if (entry.optLong("timestamp") !in flushedTimestamps) remaining.put(entry)
+            }
+            prefs.edit().putString(OFFLINE_QUEUE_KEY, remaining.toString()).commit()
+        }
     } catch (e: Exception) {
         Log.w(TAG, "Offline queue: flush failed", e)
     }
 }
 
-private fun sendQueuedEntry(payload: JSONObject): Boolean {
-    if (domigoToken.isEmpty()) return false
-    // City enrichment before retry
-        if (isInternetAvailable()) {
+// HTTP status lautata hai (0 = network error / bheja nahi gaya)
+private fun sendQueuedEntry(payload: JSONObject): Int {
+    if (domigoToken.isEmpty()) return 0
+    // City enrichment before retry (sirf state trip; city/county change ka naam GeoJSON wala hi rahe)
+        if (isInternetAvailable() && payload.optString("kind", "trip") == "trip") {
             val lat = payload.optDouble("destinationLat", 0.0)
             val lng = payload.optDouble("destinationLng", 0.0)
 
@@ -2261,12 +2433,23 @@ private fun sendQueuedEntry(payload: JSONObject): Boolean {
     if (kind == "missing") {
         builder.addFormDataPart("state", payload.optString("state", ""))
     }
-    if (kind == "trip") {
-        builder.addFormDataPart("originCity", payload.optString("originCity", ""))
+    // Pehle sirf "trip" ke fields jaate the; queued county_change / city_change bina origin/destination
+    // ke post hote the (server reject → 5 retry ke baad delete)
+    if (kind == "trip" || kind == "city_change" || kind == "county_change") {
+        // Live sendEntryFormData jaise hi: county_change me county, baaki me city
+        if (kind == "county_change") {
+            builder.addFormDataPart("originCounty", payload.optString("originCounty", ""))
+        } else {
+            builder.addFormDataPart("originCity", payload.optString("originCity", ""))
+        }
         builder.addFormDataPart("originState", payload.optString("originState", ""))
         builder.addFormDataPart("originLat", payload.optString("originLat", ""))
         builder.addFormDataPart("originLng", payload.optString("originLng", ""))
-        builder.addFormDataPart("destinationCity", payload.optString("destinationCity", ""))
+        if (kind == "county_change") {
+            builder.addFormDataPart("destinationCounty", payload.optString("destinationCounty", ""))
+        } else {
+            builder.addFormDataPart("destinationCity", payload.optString("destinationCity", ""))
+        }
         builder.addFormDataPart("destinationState", payload.optString("destinationState", ""))
         builder.addFormDataPart("destinationLat", payload.optString("destinationLat", ""))
         builder.addFormDataPart("destinationLng", payload.optString("destinationLng", ""))
@@ -2283,48 +2466,9 @@ private fun sendQueuedEntry(payload: JSONObject): Boolean {
         .apply { if (deviceId.isNotEmpty()) addHeader("deviceId", deviceId) }
         .build()
     return try {
-        val response = httpClient.newCall(request).execute()
-        response.isSuccessful
+        httpClient.newCall(request).execute().use { it.code }
     } catch (e: Exception) {
-        false
-    }
-}
-
-// ==================== Missing Day Backfill (Gap 5) ====================
-
-private fun backfillMissingDays() {
-    val lastDate = prefs.getString(PREF_LAST_TRACKED_DATE, null) ?: return
-    val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-    val stateForBackfill = currentStateName.ifEmpty { previousStateName }
-    if (stateForBackfill.isEmpty()) return
-    try {
-        val last = sdf.parse(lastDate) ?: return
-        val cal = Calendar.getInstance().apply { time = last }
-        cal.add(Calendar.DAY_OF_MONTH, 1)
-        val today = sdf.format(Date())
-        while (sdf.format(cal.time) < today) {
-            val gapDate = sdf.format(cal.time)
-            Log.d(TAG, "Backfilling missing day: $gapDate")
-            sendEntryFormData(
-                kind = "missing", date = gapDate, typeOfDayId = null,
-                isCommissionDay = false, isRemoteWork = false, remoteHours = 0,
-                isTravelling = false, tripTypeId = 1, tripModeId = 1,
-                confirmationNo = "", vendor = "", hasProof = false, proofType = "other",
-                notes = "", creationType = "automatic", remoteLocation = "",
-                isUpdated = false,
-                state = stateForBackfill,
-                originCity = previousCityName.ifBlank { previousCity },
-                originState = null, originLat = null, originLng = null,
-                destinationCity = previousCityName.ifBlank { previousCity },
-                destinationState = null, destinationLat = null, destinationLng = null,
-                originCounty = previousCountyName,
-                destinationCounty = previousCountyName,
-            )
-            cal.add(Calendar.DAY_OF_MONTH, 1)
-        }
-        prefs.edit().putString(PREF_LAST_TRACKED_DATE, today).apply()
-    } catch (e: Exception) {
-        Log.w(TAG, "Backfill failed", e)
+        0
     }
 }
 
@@ -2579,6 +2723,10 @@ private fun pointInRing(lat: Double, lng: Double, ring: JSONArray): Boolean {
 //      sendToDomigoAPI in its success path creates the trip and updates state.
 //   7. State changed + offline: debounce / min-stay / dedupe guards, then create
 //      the trip locally (destinationCity left blank) and update state.
+// Online state change ka geocode chal raha ho tab usi transition ko dobara start hone se rokta hai
+private var pendingTransitionKey = ""
+private var pendingTransitionTime = 0L
+
 private fun processWithLocalGeoJSON(lat: Double, lng: Double) {
     checkAndSendHoursAPI(lat, lng)
     val match = detectStateFromGeoJSON(lat, lng)
@@ -2625,6 +2773,7 @@ private fun processWithLocalGeoJSON(lat: Double, lng: Double) {
     // First-time init.
     if (previousStateName.isEmpty()) {
         val now = System.currentTimeMillis()
+        createMissedTripFromBackupIfNeeded(match, lat, lng, now)
         previousStateName = detectedState
         previousStateCode = match.fips ?: detectedState
         previousCountryCode = detectedCountry
@@ -2653,6 +2802,8 @@ private fun processWithLocalGeoJSON(lat: Double, lng: Double) {
 
         saveStateToPrefs()
         Log.d(TAG, "📍 Initial state set: $detectedState")
+        // Signup / login wale din ka starting day abhi bana do, raat 12 baje ka wait nahi
+        ensureTodaysMissingDay()
         return
     }
 
@@ -2663,6 +2814,7 @@ private fun processWithLocalGeoJSON(lat: Double, lng: Double) {
     // }
     if (newState.equals(oldState, ignoreCase = true)) {
         println("📍 Same state detected - checking county change")
+        ensureTodaysMissingDay()
         if (!cityChangeEventsEnabled) {
             println("❌ City change events DISABLED")
             return
@@ -2777,6 +2929,15 @@ private fun processWithLocalGeoJSON(lat: Double, lng: Double) {
 
     // State changed → online: enrich city via Google (and let its success path post the trip + update state).
     if (isInternetAvailable()) {
+        // GPS + Network dono provider lagbhag ek saath location dete hain. Pehle wala geocode abhi
+        // chal raha hai (state commit nahi hua) to doosra mat chalao, warna same trip do baar banti.
+        val nowMs = System.currentTimeMillis()
+        if (pendingTransitionKey == "${oldState}_$newState" && nowMs - pendingTransitionTime < 30_000L) {
+            Log.d(TAG, "⛔ State transition already in progress: $oldState → $newState")
+            return
+        }
+        pendingTransitionKey = "${oldState}_$newState"
+        pendingTransitionTime = nowMs
         val stateTripStartTime =
             if (previousCityEnterTime > 0L)
                 previousCityEnterTime

@@ -83,6 +83,8 @@ const makeThisDeviceActive = async () => {
     }
     await saveDeviceId(await getDeviceId());
     await setDeviceInactive(false);
+    // Tracking start hone se pehle purana state hatao (doosre phone ki trip dobara na bane)
+    await DomigoTracker.resetForDeviceSwitch();
     await restartTrackingIfEnabled();
     showDeviceAlert({
       icon: 'checkmark',

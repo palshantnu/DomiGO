@@ -1,4 +1,4 @@
-import { NativeModules, NativeEventEmitter, Platform, Alert, BackHandler } from 'react-native';
+import { NativeModules, NativeEventEmitter, DeviceEventEmitter, Platform, Alert, BackHandler } from 'react-native';
 import { GOOGLE_KEY } from './CommonHelpers';
 import store from '../redux/store';
 import { GEOFENCING_MODE, GEOFENCING_COUNTRY, CITY_CHANGE_EVENTS_ENABLED } from '../config/featureFlags';
@@ -278,6 +278,19 @@ class DomigoTracker {
     }
   }
 
+  // "Use this device" par: is phone ka purana saved state hatao, warna doosre phone ki
+  // banayi trip yaha dobara ban jaati. Offline queue native me hi rehti hai.
+  async resetForDeviceSwitch() {
+    this.previousCity = null;
+    this.previousState = null;
+    try {
+      // Optional call: older native binaries don't have this method.
+      await NativeModules.LocationTracker?.resetForDeviceSwitch?.();
+    } catch (error) {
+      console.error(`❌ Domigo ${Platform.OS} - Failed to reset for device switch:`, error);
+    }
+  }
+
   async processOfflineQueue() {
 
     const queue = await OfflineQueueService.getAll();
@@ -311,7 +324,9 @@ class DomigoTracker {
 
   async createMissingDay() {
 
-    // if(!this.previousState) return
+    // State sirf local_js mode me milta hai; local_native me starting day native banata hai.
+    // Bina state ke "null" state wala day mat bhejo, aur logout par kuch mat banao.
+    if (!this.previousState || !store.getState().auth?.loginToken) return
     if (await isDeviceInactive()) return
 
     const payload = new FormData()
@@ -612,6 +627,11 @@ class DomigoTracker {
           time: new Date(data.timestamp).toLocaleString(),
           body: data.body,
         });
+        // Trip save hui: Home dashboard ko refresh karne ka signal
+        const status = Number(data?.statusCode);
+        if (status >= 200 && status < 300) {
+          DeviceEventEmitter.emit('domigoTripSaved');
+        }
       })
     );
 

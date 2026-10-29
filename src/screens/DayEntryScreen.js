@@ -498,6 +498,8 @@ const DayEntryScreen = ({
 
         setTypeOfDay(editData.typeOfDayId || null);
         setIsCommissionDay(!!editData.isCommissionDay);
+        // Server field ka naam isTraveling (ek L) hai; trip me toggle hamesha on
+        if (!isTrip) setIsTravelling(!!(editData.isTraveling ?? editData.isTravelling));
         setIsRemoteWork(!!editData.isRemoteWork);
         setHoursWorked(editData.remoteHours ? String(editData.remoteHours) : "");
         setTripType(editData.tripTypeId || 1);
@@ -510,7 +512,12 @@ const DayEntryScreen = ({
         setHasProof(!!editData.hasProof);
         setProofType(editData.proofType || null);
         setNotes(editData.notes || "");
-        setRemoteLocation(editData.remoteLocation || null);
+        // Purani entries me "null" text save hua hai
+        setRemoteLocation(
+            editData.remoteLocation && editData.remoteLocation !== "null"
+                ? editData.remoteLocation
+                : null
+        );
         setCreationType(editData.creationType || "manual");
         // setStartDate(new Date(editData.startDate));
         // setEndDate(new Date(editData.endDate));
@@ -678,11 +685,14 @@ const DayEntryScreen = ({
                     : editData?.date || date || new Date().toLocaleDateString("en-CA"),
             typeOfDayId: Number(typeOfDay),
             isCommissionDay,
-            kind: isTrip ? "trip" : "missing",
+            // Edit me kind wahi rahe (city_change/county_change "trip" na ban jaaye)
+            kind: isTrip ? (editData?.kind || "trip") : "missing",
             isRemoteWork,
             // remoteHours: isRemoteWork ? Number(hoursWorked) : 0,
             remoteHours: isWorkingDay ? Number(hoursWorked || 8) : 0,
             isTravelling,
+            // Server isTraveling (ek L) save karta hai
+            isTraveling: isTravelling,
             tripTypeId: tripType,
             tripModeId: tripMode,
             typeOfWorkLocationId: workLocationType,
@@ -721,6 +731,15 @@ const DayEntryScreen = ({
             // payload.endDate = endDate.toLocaleDateString("en-CA");
             payload.startDate = startDate.toISOString();
             payload.endDate = endDate.toISOString();
+
+            // County change me location field county dikhata hai: use county me
+            // bhejo, city ko purani value par rehne do
+            if (editData?.kind === "county_change") {
+                payload.originCounty = startData.city;
+                payload.destinationCounty = endData.city;
+                payload.originCity = editData.originCity;
+                payload.destinationCity = editData.destinationCity;
+            }
         }
 
         if (isEdit) payload.id = editData.id;
@@ -735,10 +754,24 @@ const DayEntryScreen = ({
 
         setLoading(true);
         dispatch(action)
-            .then(() => {
+            .then((res) => {
                 setLoading(false);
+                // UPDATETRIP error par reject nahi karta, { response } lauta deta hai
+                const body = res?.response;
+                if (isEdit && (body instanceof Error || body?.success === false)) {
+                    CustomToast.show(body?.response?.data?.message || body?.message || "Something went wrong");
+                    return;
+                }
                 CustomToast.show(isEdit ? "Updated Successfully" : "Saved Successfully");
-                navigation.goBack();
+                // DayDetail se edit: uske paas purana data hai, isliye seedha uske
+                // pichhle screen (Calendar / State trips) par jao jo focus par reload hota hai
+                const routes = navigation.getState()?.routes || [];
+                const prevRoute = routes[routes.length - 2];
+                if (isEdit && prevRoute?.name === "DayDetail") {
+                    navigation.pop(2);
+                } else {
+                    navigation.goBack();
+                }
             })
             .catch(() => {
                 setLoading(false);
@@ -1384,7 +1417,13 @@ const DayEntryScreen = ({
                                     data={statesList?.map((i) => ({ key: i.id, value: i.name }))}
                                     setSelected={setRemoteLocation}
                                     save="value"
-                                    defaultOption={getDefaultOption(statesList, remoteLocation)}
+                                    // remoteLocation state ka naam hai (save="value"), id nahi. Key bhi
+                                    // naam rakha kyunki SelectList default lagate waqt setSelected(key) karta hai
+                                    defaultOption={
+                                        remoteLocation && statesList?.some((s) => s.name === remoteLocation)
+                                            ? { key: remoteLocation, value: remoteLocation }
+                                            : null
+                                    }
                                     boxStyles={styles.dropdownBox}
                                 />
                             </>

@@ -3,6 +3,7 @@ import CoreLocation
 import Foundation
 import Network
 import React
+import UIKit
 import UserNotifications
 
 @objc(LocationTracker)
@@ -140,6 +141,17 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
   // Account that owns the offline queue + persisted tracking state on this device.
   private let ACTIVE_USER_ID_KEY = "LocationTracker_activeUserId"
   private let DEVICE_INACTIVE_KEY = "LocationTracker_deviceInactive"
+  // Backup: user ka last confirmed state. resetUserTrackingData() isse clear NAHI karta, taaki
+  // tracking state reset hone ke baad (logout/login, device switch) state change miss na ho.
+  private let LAST_CONFIRMED_STATE_KEY = "LocationTracker_lastConfirmedState"
+  // JS ka config (token, mode...) save rehta hai, taaki app kill ke baad background relaunch par
+  // JS ke setConfig se pehle aayi location bhi sahi (local_native) path se process ho.
+  private let SAVED_CONFIG_KEY = "LocationTracker_savedConfig"
+  private let TRACKING_ACTIVE_KEY = "LocationTracker_trackingActive"
+  // "userId|yyyy-MM-dd": is user ka aaj ka starting day ban chuka hai (din me ek hi baar bane)
+  private let LAST_MISSING_DAY_KEY = "LocationTracker_lastMissingDay"
+  // Config (token/mode) ready nahi tha tab aayi aakhri location; setConfig ke baad process hoti hai
+  private var unconfiguredPendingLocation: CLLocation?
 
   // MARK: - Real-time Check Properties
   private var lastRealTimeCheck: TimeInterval = 0
@@ -158,9 +170,16 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     super.init()
     print("📍 LocationTracker initialized")
 
+    restoreSavedConfig()
     setupNetworkMonitoring()
     setupLocationManager()
     loadPersistedState()
+
+    // App kill ke baad relaunch: tracking chalu thi to JS ka wait kiye bina continuous updates
+    // shuru karo (sirf significant-change se beech ki county/city chhoot sakti hai)
+    if defaults.bool(forKey: TRACKING_ACTIVE_KEY) && hasAuthToken() && !deviceInactive {
+      startLocationUpdates()
+    }
     
     // Initialize missing day tracking
     initializeMissingDayTracking()
@@ -380,6 +399,23 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
       let dateFormatter = DateFormatter()
       dateFormatter.dateFormat = "yyyy-MM-dd"
       self.defaults.set(dateFormatter.string(from: Date()), forKey: self.LAST_TRACKED_DATE_KEY)
+
+      let activeUserId = self.defaults.string(forKey: self.ACTIVE_USER_ID_KEY) ?? ""
+      if !self.previousStateName.isEmpty && !activeUserId.isEmpty {
+        self.defaults.set(
+          [
+            "userId": activeUserId,
+            "state": self.previousStateName,
+            "city": self.previousDetectedCity.isEmpty ? self.previousCity : self.previousDetectedCity,
+            "lat": self.previousLat ?? 0.0,
+            "lng": self.previousLng ?? 0.0,
+            "enterTime": self.previousCityEnterTime > 0 ? self.previousCityEnterTime : self.previousEnterTime,
+            "countyFips": self.previousCountyFips,
+            "countyName": self.previousCountyName,
+            "countyEnterTime": self.previousCountyEnterTime,
+          ],
+          forKey: self.LAST_CONFIRMED_STATE_KEY)
+      }
       self.defaults.synchronize()
 
       self.sharedDefaults?.set(self.lastState, forKey: self.LAST_STATE_KEY)
@@ -490,9 +526,61 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
 
     print("📍 Config updated — mode: \(geofencingMode), country: \(geofencingCountry), cityChange: \(cityChangeEventsEnabled)")
 
+    var persisted: [String: Any] = [:]
+    for key in [
+      "domigoToken", "apiUrl", "deviceId", "userId", "googleApiKey",
+      "geofencingMode", "geofencingCountry", "cityChangeEventsEnabled",
+    ] {
+      if let value = config[key], !(value is NSNull) { persisted[key] = value }
+    }
+    defaults.set(persisted, forKey: SAVED_CONFIG_KEY)
+    defaults.synchronize()
+
+    // Config aane se pehle roki hui location ab process karo
+    locationQueue.async { [weak self] in
+      guard let self = self, self.hasAuthToken(), let held = self.unconfiguredPendingLocation else { return }
+      self.unconfiguredPendingLocation = nil
+      self.addToPendingLocations(held)
+    }
+
     DispatchQueue.main.async {
       self.fetchLastStateFromAPI()
     }
+  }
+
+  private func restoreSavedConfig() {
+    guard let saved = defaults.dictionary(forKey: SAVED_CONFIG_KEY), !saved.isEmpty else { return }
+    config = saved
+    geofencingMode = saved["geofencingMode"] as? String ?? ""
+    geofencingCountry = saved["geofencingCountry"] as? String ?? ""
+    cityChangeEventsEnabled = saved["cityChangeEventsEnabled"] as? Bool ?? false
+    print("📍 Restored saved config — mode: \(geofencingMode)")
+  }
+
+  private func hasAuthToken() -> Bool {
+    return !((config["domigoToken"] as? String) ?? "").isEmpty
+  }
+
+  // Background me app suspend ho jaye to bhi chal rahi trip API / state transition poori ho
+  // sake, iske liye iOS se extra time maango. Lautaya gaya closure kaam khatam hone par call karo.
+  private func beginBackgroundTime(_ name: String) -> () -> Void {
+    let lock = NSLock()
+    var taskId = UIBackgroundTaskIdentifier.invalid
+    var ended = false
+    let end: () -> Void = {
+      lock.lock()
+      defer { lock.unlock() }
+      if ended { return }
+      ended = true
+      if taskId != .invalid {
+        UIApplication.shared.endBackgroundTask(taskId)
+        taskId = .invalid
+      }
+    }
+    lock.lock()
+    taskId = UIApplication.shared.beginBackgroundTask(withName: name) { end() }
+    lock.unlock()
+    return end
   }
 
   // v1 APIs (locations/v1, locations/hours/v1, trip-days/v1) ke liye active device header
@@ -505,6 +593,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
   @objc
   func startLocationTracking() {
     print("📍 startLocationTracking called")
+    defaults.set(true, forKey: TRACKING_ACTIVE_KEY)
     DispatchQueue.main.async {
       self.requestLocationPermission()
     }
@@ -513,6 +602,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
   @objc
   func stopLocationTracking() {
     print("📍 stopLocationTracking called")
+    defaults.set(false, forKey: TRACKING_ACTIVE_KEY)
     DispatchQueue.main.async {
       self.locationManager.stopUpdatingLocation()
       self.isTracking = false
@@ -526,7 +616,25 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     print("🧹 clearUserData called")
     resetUserTrackingData()
     config.removeValue(forKey: "domigoToken")
+    defaults.removeObject(forKey: SAVED_CONFIG_KEY)
+    defaults.set(false, forKey: TRACKING_ACTIVE_KEY)
+    unconfiguredPendingLocation = nil
     defaults.removeObject(forKey: ACTIVE_USER_ID_KEY)
+    defaults.synchronize()
+  }
+
+  // "Use this device" par JS call karta hai. Is phone ka saved state purana hai (beech me doosre
+  // phone ne trips bana di hongi), use rakha to wahi trip dobara banti. Isliye state + backup
+  // saaf karo, taaki agli location sirf seed ho. Offline queue (is phone ki apni entries) rehti hai.
+  @objc
+  func resetForDeviceSwitch() {
+    print("📱 resetForDeviceSwitch called")
+    let queue = defaults.array(forKey: OFFLINE_QUEUE_KEY)
+    resetUserTrackingData()
+    if let queue = queue {
+      defaults.set(queue, forKey: OFFLINE_QUEUE_KEY)
+    }
+    defaults.removeObject(forKey: LAST_CONFIRMED_STATE_KEY)
     defaults.synchronize()
   }
 
@@ -691,6 +799,15 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
 
   private func processLocationInBackground(lat: Double, lng: Double) {
 //    flushOfflineQueue()
+
+    // Token/mode abhi nahi (relaunch par JS ka setConfig baaki, ya user logged out): location ko
+    // purane Google path se process mat karo. Pehle yahi path state ko chupchap "naya state" bana
+    // deta tha aur token na hone se trip API skip ho jaati thi → state trip miss.
+    if !hasAuthToken() || geofencingMode.isEmpty {
+      print("⏸️ Config not ready — holding location until setConfig")
+      unconfiguredPendingLocation = CLLocation(latitude: lat, longitude: lng)
+      return
+    }
 
     if geofencingMode == "local_native" {
       processWithLocalGeoJSON(lat: lat, lng: lng)
@@ -1676,6 +1793,15 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
 
   // SIMPLE - Bas aaj ka missing day banao
   private func createTodaysMissingDay() {
+    // Sirf tab jab user logged in hai aur is phone par tracking chal rahi hai. Logout / tracking
+    // band / inactive phone par koi starting day nahi banta — user calendar se khud add karega.
+    guard hasAuthToken(), defaults.bool(forKey: TRACKING_ACTIVE_KEY), !deviceInactive else {
+      print("⏸️ Missing day skipped — not logged in / tracking off / inactive device")
+      return
+    }
+    if defaults.string(forKey: LAST_MISSING_DAY_KEY) == missingDayMarker() {
+      return
+    }
     let today = getTodayString()
     let stateToUse = getStateForMissingDay()
     
@@ -1750,8 +1876,13 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
       ]
       enqueueToOfflineQueue(payload)
     }
-    
+
+    defaults.set(missingDayMarker(), forKey: LAST_MISSING_DAY_KEY)
     updateLastTrackedDate()
+  }
+
+  private func missingDayMarker() -> String {
+    return "\(defaults.string(forKey: ACTIVE_USER_ID_KEY) ?? "")|\(getTodayString())"
   }
 
   private func getTodayString() -> String {
@@ -1814,8 +1945,30 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     endDate: TimeInterval? = nil
   ) {
     if deviceInactive { return }
-    guard let domigoToken = config["domigoToken"] as? String else {
-      print("❌ Domigo token not configured for trip API")
+
+    let queuePayload: [String: Any] = [
+      "kind": kind,
+      "date": date ?? "",
+      "originCity": originCity ?? "",
+      "originCounty": originCounty ?? "",
+      "originState": originState ?? "",
+      "originLat": originLat ?? 0,
+      "originLng": originLng ?? 0,
+      "destinationCity": destinationCity ?? "",
+      "destinationCounty": destinationCounty ?? "",
+      "destinationState": destinationState ?? "",
+      "destinationLat": destinationLat ?? 0,
+      "destinationLng": destinationLng ?? 0,
+      "startDate": startDate ?? 0,
+      "endDate": endDate ?? 0,
+      "state": stateId ?? "",
+      "creationType": creationType ?? "automatic"
+    ]
+
+    // Token abhi nahi hai to entry chhodo mat, queue me rakho (token aate hi flush hogi)
+    guard let domigoToken = config["domigoToken"] as? String, !domigoToken.isEmpty else {
+      print("❌ Domigo token not configured for trip API — queued")
+      enqueueToOfflineQueue(queuePayload)
       return
     }
 
@@ -1964,56 +2117,22 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     body.append("--\(boundary)--\r\n".data(using: .utf8)!)
     request.httpBody = body
 
+    let endBackgroundTime = beginBackgroundTime("DomigoTripAPI")
     let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+      defer { endBackgroundTime() }
       guard let self = self else { return }
       self.checkInactiveDevice(data)
 
       if let error = error {
         print("❌ Trip API error: \(error.localizedDescription)")
-        let queuePayload: [String: Any] = [
-          "kind": kind,
-          "date": date ?? "",
-          "originCity": originCity ?? "",
-          "originCounty": originCounty ?? "",
-          "originState": originState ?? "",
-          "originLat": originLat ?? 0,
-          "originLng": originLng ?? 0,
-          "destinationCity": destinationCity ?? "",
-          "destinationCounty": destinationCounty ?? "",
-          "destinationState": destinationState ?? "",
-          "destinationLat": destinationLat ?? 0,
-          "destinationLng": destinationLng ?? 0,
-          "startDate": startDate ?? 0,
-          "endDate": endDate ?? 0,
-          "state": stateId ?? "",
-          "creationType": creationType ?? "automatic"
-        ]
         self.enqueueToOfflineQueue(queuePayload)
         return
       }
 
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-      
+
       if status < 200 || status >= 300 {
         print("❌ Trip API failed with status: \(status)")
-        let queuePayload: [String: Any] = [
-          "kind": kind,
-          "date": date ?? "",
-          "originCity": originCity ?? "",
-          "originCounty": originCounty ?? "",
-          "originState": originState ?? "",
-          "originLat": originLat ?? 0,
-          "originLng": originLng ?? 0,
-          "destinationCity": destinationCity ?? "",
-          "destinationCounty": destinationCounty ?? "",
-          "destinationState": destinationState ?? "",
-          "destinationLat": destinationLat ?? 0,
-          "destinationLng": destinationLng ?? 0,
-          "startDate": startDate ?? 0,
-          "endDate": endDate ?? 0,
-          "state": stateId ?? "",
-          "creationType": creationType ?? "automatic"
-        ]
         // Inactive phone ka data queue me nahi rakhna
         if !self.deviceInactive { self.enqueueToOfflineQueue(queuePayload) }
       } else {
@@ -2116,7 +2235,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     }
   }
 
-  // completion(success, networkError): network error par retry count nahi badhta
+  // completion(success, transientFailure): network error / 5xx / 401 par retry count nahi badhta
   private func sendQueuedEntry(
     _ payload: [String: Any], token: String, completion: @escaping (Bool, Bool) -> Void
   ) {
@@ -2225,7 +2344,9 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     body.append("--\(boundary)--\r\n".data(using: .utf8)!)
     request.httpBody = body
 
+    let endBackgroundTime = beginBackgroundTime("DomigoQueueFlush")
     URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+      defer { endBackgroundTime() }
       self?.checkInactiveDevice(data)
       if error != nil {
         completion(false, true)
@@ -2236,7 +2357,10 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
       if success {
         print("✅ Offline queue entry sent successfully for date: \(payload["date"] as? String ?? "")")
       }
-      completion(success, false)
+      // Server down (5xx), token expire (401), timeout/rate-limit: entry ki galti nahi, retry
+      // count mat badhao — warna 5 tries me trip delete ho jaati thi. Sirf baaki 4xx count hote hain.
+      let transientFailure = status == 0 || status >= 500 || [401, 408, 429].contains(status)
+      completion(success, transientFailure)
     }.resume()
   }
 
@@ -2586,6 +2710,8 @@ private func loadCityFeatures(stateName: String) -> [[String: Any]]? {
 
     // First-time init: no previous state before this call.
     if snapshotState.isEmpty {
+      createMissedTripFromBackupIfNeeded(
+        match: match, lat: lat, lng: lng, now: currentTimeMs)
       previousStateName = detectedState
       previousLat = lat
       previousLng = lng
@@ -2593,11 +2719,16 @@ private func loadCityFeatures(stateName: String) -> [[String: Any]]? {
       seedUsBoundaryState(state: match, lat: lat, lng: lng, now: currentTimeMs)
       saveState()
       print("Initialized first state: \(detectedState)")
+      // Signup / login wale din ka starting day abhi bana do, raat 12 baje ka wait nahi
+      DispatchQueue.main.async { self.createTodaysMissingDay() }
       return
     }
 
     // SAME STATE (case-insensitive, using snapshot before any current tick update)
     if detectedState.lowercased() == snapshotState.lowercased() {
+        // Din ki pehli location par aaj ka starting day (agar abhi tak nahi bana). Main queue par,
+        // taaki midnight timer ke saath ek hi din ka do baar na bane.
+        DispatchQueue.main.async { self.createTodaysMissingDay() }
         if previousStateName != detectedState {
             previousStateName = detectedState
             currentStateName = detectedState
@@ -2768,6 +2899,8 @@ print("📍 county: \(county)")
       // first one should act). Local `var` captured by reference in both closures.
       var transitionResolved = false
       let geocodeTimeoutSeconds = 15.0
+      // App background me suspend ho gaya to ye 15s ka wait (aur trip) atka reh jaata tha
+      let endTransitionTime = beginBackgroundTime("DomigoStateTransition")
 
       // Safety net: isInternetAvailable() only checks the network interface, not
       // whether requests actually complete. On a weak/dropped signal (e.g. driving
@@ -2814,6 +2947,7 @@ print("📍 county: \(county)")
         self.lastTripProcessedTime = stateTripEndTime
         self.isTransitionInProgress = false
         self.saveState()
+        endTransitionTime()
       }
 
       geocoder.reverseGeocodeLocation(location) { [weak self] placemarks, error in
@@ -2863,6 +2997,7 @@ print("📍 county: \(county)")
           self.lastTripProcessedTime = stateTripEndTime
           self.isTransitionInProgress = false
           self.saveState()
+          endTransitionTime()
         }
       }
     } else {
@@ -2906,6 +3041,64 @@ print("📍 county: \(county)")
       isTransitionInProgress = false
       saveState()
     }
+  }
+
+  // Backup mechanism: tracking state khali hai (reset / logout-login / app data reset) lekin
+  // isi user ka last confirmed state kisi aur state ka hai → beech ka cross-border trip miss
+  // ho gaya. Wo trip yaha bana do, taaki naya state dashboard/calendar me aa jaaye.
+  private func createMissedTripFromBackupIfNeeded(
+    match: StateMatch, lat: Double, lng: Double, now: TimeInterval
+  ) {
+    let detectedState = match.name
+    let activeUserId = defaults.string(forKey: ACTIVE_USER_ID_KEY) ?? ""
+    guard !activeUserId.isEmpty,
+      let backup = defaults.dictionary(forKey: LAST_CONFIRMED_STATE_KEY),
+      backup["userId"] as? String == activeUserId,
+      let backupState = backup["state"] as? String, !backupState.isEmpty,
+      stateComparisonKey(backupState) != stateComparisonKey(detectedState)
+    else { return }
+
+    let backupCity = backup["city"] as? String ?? ""
+    let backupLat = backup["lat"] as? Double ?? 0
+    let backupLng = backup["lng"] as? Double ?? 0
+    let backupEnterTime = backup["enterTime"] as? Double ?? 0
+    let destinationCity =
+      detectCityFromGeoJSON(stateName: detectedState, lat: lat, lng: lng) ?? detectedState
+
+    let backupStartTime = backupEnterTime > 0 ? backupEnterTime : now
+
+    print("🛟 Backup: missed state change \(backupState) → \(detectedState) - creating trip")
+
+    // Normal state change jaisa hi: county_change + city_change bhi bhejo
+    if match.countryCode == "US" {
+      sendUsBoundaryTripsForStateChange(
+        state: match,
+        lat: lat,
+        lng: lng,
+        now: now,
+        originState: displayStateName(backupState),
+        originLat: backupLat != 0 ? backupLat : nil,
+        originLng: backupLng != 0 ? backupLng : nil,
+        originCountyFips: backup["countyFips"] as? String ?? "",
+        originCountyName: backup["countyName"] as? String ?? "",
+        originCountyEnterTime: backup["countyEnterTime"] as? Double ?? 0,
+        originCity: backupCity,
+        originCityEnterTime: backupStartTime
+      )
+    }
+
+    createTrip(
+      originCity: backupCity.isEmpty ? displayStateName(backupState) : backupCity,
+      originState: displayStateName(backupState),
+      originLat: backupLat != 0 ? backupLat : nil,
+      originLng: backupLng != 0 ? backupLng : nil,
+      destinationCity: destinationCity,
+      destinationState: detectedState,
+      destinationLat: lat,
+      destinationLng: lng,
+      startDate: backupStartTime,
+      endDate: now
+    )
   }
 
   private func sendUsBoundaryTripsForStateChange(

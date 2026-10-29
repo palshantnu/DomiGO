@@ -13,6 +13,8 @@ import {
     PermissionsAndroid,
     ActivityIndicator,
     Platform,
+    AppState,
+    DeviceEventEmitter,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/Ionicons';
 import * as Progress from 'react-native-progress';
@@ -296,6 +298,48 @@ const HomeScreen = ({ GET_FINAL_YEAR_PROGRESS, GET_STATE_WISE_RESIDENCY, GET_COM
         //   stopDomigoTracking();
         // };
     }, []);
+
+    // Bina pull-to-refresh ke dashboard data dobara lao (location send nahi hoti)
+    const selectedYearRef = React.useRef(selectedYear);
+    selectedYearRef.current = selectedYear;
+    const lastSilentRefreshRef = React.useRef(Date.now());
+    const silentRefresh = React.useCallback(() => {
+        if (!loginToken || isRefreshingRef.current) return;
+        // Ek saath kai triggers (focus + foreground + trip) aaye to ek hi baar call
+        if (Date.now() - lastSilentRefreshRef.current < 3000) return;
+        lastSilentRefreshRef.current = Date.now();
+        dispatch(GET_FINAL_YEAR_PROGRESS);
+        dispatch(GET_COMPLIANCE_SCORE);
+        dispatch(GET_USER_LOCATIONS);
+        loadStateResidency(selectedYearRef.current);
+    }, [loginToken]);
+
+    // Home tab par wapas aane par
+    const hasFocusedOnceRef = React.useRef(false);
+    useEffect(() => {
+        if (!isFocused) return;
+        if (!hasFocusedOnceRef.current) {
+            // Pehli baar mount wale useEffect ne data la diya hai
+            hasFocusedOnceRef.current = true;
+            return;
+        }
+        silentRefresh();
+    }, [isFocused, silentRefresh]);
+
+    // App background se wapas aane par, aur background me trip save hone par
+    useEffect(() => {
+        const appStateSub = AppState.addEventListener('change', (state) => {
+            if (state === 'active') silentRefresh();
+        });
+        const tripSub = DeviceEventEmitter.addListener('domigoTripSaved', () => {
+            // Server ko trip process karne ka thoda time
+            setTimeout(silentRefresh, 1500);
+        });
+        return () => {
+            appStateSub.remove();
+            tripSub.remove();
+        };
+    }, [silentRefresh]);
 
     const getCurrentLocation = async () => {
         if (Platform.OS === 'android') {

@@ -11,6 +11,8 @@ const EndPoints = {
     DocumentRecordsList:"residency-doc",
     deleteAccount:"users/me",
     activeDevice:"users/active-device",
+    taxProfile:"tax-profile",
+    taxReport:"tax/report",
 }
 
 export default EndPoints;
