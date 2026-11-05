@@ -1491,6 +1491,7 @@ const DayEntryScreen = ({
                                     boxStyles={styles.dropdownBox}
                                     inputStyles={styles.dropdownInput}
                                 />
+                                 </>)}
 
                                 {isWorkingDay && (
                                     <>
@@ -1543,7 +1544,9 @@ const DayEntryScreen = ({
                                         />
                                     </>
                                 )}
-                            </>)}
+                           
+                        {isTravelling && (
+                            <>
 
                         <FieldLabel title="Confirmation Number" />
                         <TextInput
@@ -1562,6 +1565,7 @@ const DayEntryScreen = ({
                             placeholder="Vendor name"
                             placeholderTextColor="#777"
                         />
+                         </>)}
 
                         <FieldLabel title="Do you have proof?" />
                         <Toggle value={hasProof} onChange={setHasProof} />
