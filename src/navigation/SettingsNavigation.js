@@ -5,6 +5,8 @@ import Icon from 'react-native-vector-icons/Ionicons';
 import SettingsScreen from '../screens/SettingsScreen';
 import TaxResidencyIntro from '../screens/TaxResidencyIntro';
 import ReportsExportScreen from '../screens/ReportsExportScreen';
+import SimpleTaxCalculationScreen from '../screens/SimpleTaxCalculationScreen';
+import ComplexTaxCalculationScreen from '../screens/ComplexTaxCalculationScreen';
 import MenuScreen from '../screens/MenuScreen';
 import ProfileScreen from '../screens/ProfileScreen';
 import ProfileManagementScreen from '../screens/ProfileManagementScreen';
@@ -35,6 +37,16 @@ export default function SettingsNavigation() {
       <Stack.Screen
         name="ReportsExport"
         component={ReportsExportScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="SimpleTaxCalculation"
+        component={SimpleTaxCalculationScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="ComplexTaxCalculation"
+        component={ComplexTaxCalculationScreen}
         options={{ headerShown: false }}
       />
       <Stack.Screen

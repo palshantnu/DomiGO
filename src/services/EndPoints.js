@@ -13,6 +13,8 @@ const EndPoints = {
     activeDevice:"users/active-device",
     taxProfile:"tax-profile",
     taxReport:"tax/report",
+    wageComponents:"tax/complex/wage-components",
+    complexTaxReport:"tax/complex/report",
 }
 
 export default EndPoints;

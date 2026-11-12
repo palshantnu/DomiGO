@@ -27,6 +27,8 @@ import { connect } from 'react-redux';
 import { LOGOUT } from '../redux/actions/action-creator';
 import SplashScreen from '../screens/SplashScreen';
 import ReportsExportScreen from '../screens/ReportsExportScreen';
+import SimpleTaxCalculationScreen from '../screens/SimpleTaxCalculationScreen';
+import ComplexTaxCalculationScreen from '../screens/ComplexTaxCalculationScreen';
 import DayEntryScreen from '../screens/DayEntryScreen';
 
 const Stack = createStackNavigator();
@@ -197,6 +199,16 @@ const RootNavigator = (props) => {
       <Stack.Screen
         name="ReportsExport"
         component={ReportsExportScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="SimpleTaxCalculation"
+        component={SimpleTaxCalculationScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="ComplexTaxCalculation"
+        component={ComplexTaxCalculationScreen}
         options={{ headerShown: false }}
       />
       <Stack.Screen

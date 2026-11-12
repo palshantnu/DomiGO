@@ -44,3 +44,12 @@ export const updateTaxProfileService = (data) =>
 
 export const getTaxReportService = (year) =>
   axiosinstance.get(EndPoints.taxReport, { params: { year } })
+
+export const getWageComponentsService = (year) =>
+  axiosinstance.get(EndPoints.wageComponents, { params: { year } })
+
+export const updateWageComponentsService = (data) =>
+  axiosinstance.put(EndPoints.wageComponents, data)
+
+export const getComplexTaxReportService = (year) =>
+  axiosinstance.get(EndPoints.complexTaxReport, { params: { year } })

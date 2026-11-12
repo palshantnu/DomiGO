@@ -110,6 +110,32 @@ const getDefaultOption = (list, selectedId) => {
     return found ? { key: found.id, value: found.name } : null;
 };
 
+// A working day that doesn't specify hours is treated as a full day
+const DEFAULT_WORKING_HOURS = 8;
+const MAX_WORKING_HOURS = 24;
+const getWorkingHours = (value) => {
+    const raw = String(value ?? "").trim();
+    const n = Number(raw);
+    return raw === "" || !Number.isFinite(n) ? DEFAULT_WORKING_HOURS : n;
+};
+
+// Typing filter: digits and a single decimal point only (no "-", no "1.2.3")
+const sanitizeHours = (text) => {
+    const cleaned = String(text ?? "").replace(/[^0-9.]/g, "");
+    const [whole, ...rest] = cleaned.split(".");
+    return rest.length ? `${whole}.${rest.join("")}` : whole;
+};
+
+// Returns an error message, or null when the hours are fine (blank = full day)
+const validateWorkingHours = (value) => {
+    const raw = String(value ?? "").trim();
+    if (raw === "") return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) return "Hours worked must be 0 or more";
+    if (n > MAX_WORKING_HOURS) return `Hours worked cannot exceed ${MAX_WORKING_HOURS}`;
+    return null;
+};
+
 /* ---------------- MAIN ---------------- */
 
 const DayEntryScreen = ({
@@ -660,6 +686,14 @@ const DayEntryScreen = ({
             return;
         }
 
+        if (isWorkingDay) {
+            const hoursError = validateWorkingHours(hoursWorked);
+            if (hoursError) {
+                CustomToast.show(hoursError);
+                return;
+            }
+        }
+
         if (isTrip) {
             if (!startData || !endData) {
                 CustomToast.show("Please select start and end locations");
@@ -689,7 +723,7 @@ const DayEntryScreen = ({
             kind: isTrip ? (editData?.kind || "trip") : "missing",
             isRemoteWork,
             // remoteHours: isRemoteWork ? Number(hoursWorked) : 0,
-            remoteHours: isWorkingDay ? Number(hoursWorked || 8) : 0,
+            remoteHours: isWorkingDay ? getWorkingHours(hoursWorked) : 0,
             isTravelling,
             // Server isTraveling (ek L) save karta hai
             isTraveling: isTravelling,
@@ -891,6 +925,14 @@ const DayEntryScreen = ({
 
     const isWorkingDay =
         Number(typeOfDay) === workingType?.id;
+
+    // Working day with no hours entered = full day (8 hours). Pre-fill the field so the
+    // user sees it and can still change it; also covers old records saved with 0 hours.
+    useEffect(() => {
+        if (isWorkingDay) {
+            setHoursWorked((prev) => (String(prev ?? "").trim() === "" ? String(DEFAULT_WORKING_HOURS) : prev));
+        }
+    }, [isWorkingDay]);
 
     const isDefaultDay =
         Number(typeOfDay) === Number(defaultType?.id);
@@ -1379,9 +1421,9 @@ const DayEntryScreen = ({
                                 <TextInput
                                     style={styles.input}
                                     value={hoursWorked}
-                                    onChangeText={setHoursWorked}
-                                    keyboardType="numeric"
-                                    placeholder="Enter hours"
+                                    onChangeText={(t) => setHoursWorked(sanitizeHours(t))}
+                                    keyboardType="decimal-pad"
+                                    placeholder={`Enter hours (0 - ${MAX_WORKING_HOURS})`}
                                     placeholderTextColor="#777"
                                 />
                             </>
@@ -1396,6 +1438,9 @@ const DayEntryScreen = ({
                                 <Toggle value={isRemoteWork} onChange={setIsRemoteWork} />
                             </>)}
 
+                        {/* Duplicate of the "Hours Worked" field above (same state), so it showed the
+                            same value twice when Remote Work was on. Remote Work is only offered on a
+                            working day, where the field above is already visible.
                         {isRemoteWork && !isEdit && (
                             <>
                                 <FieldLabel title="Hours Worked" />
@@ -1408,7 +1453,7 @@ const DayEntryScreen = ({
                                     placeholderTextColor="#777"
                                 />
                             </>
-                        )}
+                        )} */}
 
                         {isRemoteWork && !isTrip && (
                             <>
