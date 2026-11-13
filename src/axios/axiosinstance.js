@@ -28,6 +28,34 @@ const requestHandler = async (request) => {
 };
 
 axiosinstance.interceptors.request.use(requestHandler);
+
+// Login token 15 din me expire hota hai aur refresh token nahi hai. Expire hone
+// ke baad har API 401 deti hai, isliye user ko logout karke Login par bhejte hain
+// (SignIn false hote hi navigator Login stack dikha deta hai).
+let sessionExpiring = false;
+const handleSessionExpired = async () => {
+  if (sessionExpiring) return;
+  sessionExpiring = true;
+  try {
+    // Ye files axiosinstance ko import karti hain, isliye yahin load karte hain
+    const { LOGOUT, CLEAR_USER_SUBSCRIPTION } = require('../redux/actions/action-creator');
+    const DomigoTracker = require('../helpers/MainTracker').default;
+    const { CustomToast } = require('../helpers/CommonHelpers');
+    const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+
+    DomigoTracker.stopDomigoTracking();
+    DomigoTracker.clearUserData();
+    await AsyncStorage.removeItem('DOMIGO_TRACKING_ENABLED');
+    store.dispatch(LOGOUT());
+    store.dispatch(CLEAR_USER_SUBSCRIPTION());
+    CustomToast.show('Your session has expired. Please log in again.');
+  } catch (e) {
+    console.log('handleSessionExpired error', e);
+  } finally {
+    sessionExpiring = false;
+  }
+};
+
 axiosinstance.interceptors.response.use(
   (response) => {
     // "This device is not active for this user." -> tracking band + popup
@@ -36,6 +64,10 @@ axiosinstance.interceptors.response.use(
   },
   (error) => {
     notifyIfInactiveDevice(error?.response?.data);
+    // Sirf tab jab token bheja gaya tha (galat password wale login 401 par nahi)
+    if (error?.response?.status === 401 && error?.config?.headers?.Authorization) {
+      handleSessionExpired();
+    }
     return Promise.reject(error);
   }
 );
