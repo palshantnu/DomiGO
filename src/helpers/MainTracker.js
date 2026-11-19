@@ -105,6 +105,42 @@ class DomigoTracker {
 
   }
 
+  // Native ko jaane wala pura config. iOS setConfig poora config replace karta hai,
+  // isliye token badalne par bhi sab keys bhejni padti hain.
+  async buildNativeConfig(token) {
+    const { loginToken, userData } = store.getState().auth || '';
+    const API_URL = "https://stage.mydomigo.com/api/locations/v1";
+    const config = {
+      // 60s matches the native default; state-level detection doesn't need faster sampling.
+      interval: 60000,
+      domigoToken: token || loginToken,
+      userId: getUserIdFromToken(token || loginToken) || String(userData?.id ?? ''),
+      apiUrl: API_URL,
+      // Native code v1 APIs par "deviceId" header me bhejta hai
+      deviceId: await getDeviceIdForAuth(),
+      // true = ye phone active nahi, native koi location/trip API call nahi karega
+      deviceInactive: await isDeviceInactive(),
+      geofencingMode: GEOFENCING_MODE,
+      geofencingCountry: GEOFENCING_COUNTRY,
+      // Gate city/county change detection. Must stay false until backend filter is live.
+      cityChangeEventsEnabled: CITY_CHANGE_EVENTS_ENABLED,
+    };
+    if (Platform.OS === 'android') {
+      config.googleApiKey = GOOGLE_KEY;
+    }
+    return config;
+  }
+
+  // Token refresh hone par native ko naya token do (tracking restart nahi hoti)
+  async updateNativeToken(token) {
+    if (!this.nativeAvailable || !token) return;
+    try {
+      await NativeModules.LocationTracker.setConfig(await this.buildNativeConfig(token));
+    } catch (e) {
+      console.log('updateNativeToken error', e);
+    }
+  }
+
   async startDomigoTracking(token) {
     const { loginToken, userData } = store.getState().auth || '';
     console.log('🔥 JS startDomigoTracking CALLED');
@@ -122,38 +158,8 @@ class DomigoTracker {
     try {
       // const TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOjEwLCJlbWFpbCI6ImFqYXlAZ21haWwuY29tIiwiaWF0IjoxNzYzOTgzODg5LCJleHAiOjE3NjQwMTI2ODl9.V6muZZvXTE-P8DUuxnzfuhFzjB41C0tj22IxWp3eMEI";
       // const API_URL = "https://stage.mydomigo.com/api/locations";
-      const API_URL = "https://stage.mydomigo.com/api/locations/v1";
-      const deviceInactive = await isDeviceInactive();
-
-      const config = {
-        // 60s matches the native default; state-level detection doesn't need faster sampling.
-        interval: 60000,
-        domigoToken: token || loginToken,
-        userId: getUserIdFromToken(token || loginToken) || String(userData?.id ?? ''),
-        apiUrl: API_URL,
-        // Native code v1 APIs par "deviceId" header me bhejta hai
-        deviceId: await getDeviceIdForAuth(),
-        // true = ye phone active nahi, native koi location/trip API call nahi karega
-        deviceInactive,
-        geofencingMode: GEOFENCING_MODE,
-        geofencingCountry: GEOFENCING_COUNTRY,
-        // Gate city/county change detection. Must stay false until backend filter is live.
-        cityChangeEventsEnabled: CITY_CHANGE_EVENTS_ENABLED,
-      };
-
-      if (GEOFENCING_MODE === 'google') {
-        if (Platform.OS === 'android') {
-          config.googleApiKey = GOOGLE_KEY;
-        }
-      } else if (GEOFENCING_MODE === 'local_native') {
-        if (Platform.OS === 'android') {
-          config.googleApiKey = GOOGLE_KEY;
-        }
-      } else if (GEOFENCING_MODE === 'local_js') {
-        if (Platform.OS === 'android') {
-          config.googleApiKey = GOOGLE_KEY;
-        }
-      }
+      const config = await this.buildNativeConfig(token);
+      const { deviceInactive } = config;
       console.log('📍 Setting config for native module...', config);
       await NativeModules.LocationTracker.setConfig(config);
 

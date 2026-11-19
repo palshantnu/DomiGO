@@ -45,6 +45,7 @@ import { GOOGLE_KEY } from "../helpers/CommonHelpers"
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { checkRestoredFromBackup, ensureActiveDevice, getDeviceIdForAuth, isDeviceInactive } from '../helpers/deviceIdentity';
 import { isInactiveDeviceResponse, notifyIfInactiveDevice } from '../helpers/deviceId';
+import { refreshTokenIfExpiringSoon } from '../axios/axiosinstance';
 
 
 
@@ -288,6 +289,12 @@ const HomeScreen = ({ GET_FINAL_YEAR_PROGRESS, GET_STATE_WISE_RESIDENCY, GET_COM
     useEffect(() => {
         if (loginToken) checkRestoredFromBackup();
     }, [loginToken]);
+
+    // App khulte hi: token expire hone wala ho to pehle hi refresh (background
+    // tracking ko bhi naya token mil jaaye)
+    useEffect(() => {
+        refreshTokenIfExpiringSoon();
+    }, []);
 
     useEffect(() => {
         dispatch(GET_FINAL_YEAR_PROGRESS)

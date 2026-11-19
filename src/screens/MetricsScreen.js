@@ -200,17 +200,22 @@ const MetricsScreen = ({ GET_STATE_WISE_METRICS, loginToken, stateWiseMetrics })
                         //     { label: 'Est. Wages', value: item.wages },
                         //     { label: '', value: '' },
                         // ];
+                        // Har number par click: us state ke wahi records (StateTripsScreen ka
+                        // metric filter), tax liability par Reports ka tax calculation chooser
+                        const openRecords = (metric) => () =>
+                            navigation.navigate('StateTripsScreen', { state: item.state, metric });
                         const stats = [
-                            { label: 'Days in', value: item.daysIn },
-                            { label: 'Travel Through Days', value: item.travelDays },
+                            { label: 'Days in', value: item.daysIn, onPress: openRecords('daysIn') },
+                            { label: 'Travel Through Days', value: item.travelDays, onPress: openRecords('travel') },
                             // { label: 'Days Worked', value: item.daysWorked },
-                            { label: 'Residency Days', value: item.daysWorked },
-                            { label: 'Hours Worked', value: item.hoursWorked },
+                            // Server ka "daysWorked" asal me residency days (daysIn - travelDays) hai
+                            { label: 'Residency Days', value: item.daysWorked, onPress: openRecords('residency') },
+                            { label: 'Hours Worked', value: item.hoursWorked, onPress: openRecords('working') },
                             // { label: 'Est Taxable Days', value: item.taxDays },
-                            { label: 'Days Worked', value: item.taxDays },
+                            { label: 'Days Worked', value: item.taxDays, onPress: openRecords('working') },
                             // { label: 'Est Taxable Liability', value: canAccess(FEATURES.TAXABLE_LIABILITY) ? item.wages : '***' },
                             // { label: 'Est Taxable Liability', value: item.wages },
-                            { label: 'Est Tax Liability', value: item.wages },
+                            { label: 'Est Tax Liability', value: item.wages, onPress: () => navigation.navigate('ReportsExport') },
                         ];
 
                         return (
@@ -237,10 +242,10 @@ const MetricsScreen = ({ GET_STATE_WISE_METRICS, loginToken, stateWiseMetrics })
                                         keyExtractor={(stat, index) => index.toString()}
                                         scrollEnabled={false}
                                         renderItem={({ item: stat }) => (
-                                            <View style={styles.col}>
+                                            <TouchableOpacity style={styles.col} onPress={stat.onPress} activeOpacity={0.6}>
                                                 <Text style={styles.bigValue}>{stat.value}</Text>
                                                 <Text style={styles.smallLabel}>{stat.label}</Text>
-                                            </View>
+                                            </TouchableOpacity>
                                         )}
                                         contentContainerStyle={styles.statsGrid}
                                     />

@@ -142,9 +142,15 @@ export const SIGNUP = (data) => (dispatch) => {
 
       if (response.data.success) {
         // console.log('response2', response);
+        // refreshToken result me ya top level par, dono jagah dekh lo
+        const result = response.data.result || {};
         dispatch({
           type: SIGN_UP_SUCCESS,
-          payload: response.data.result,
+          payload: {
+            ...result,
+            token: result.token || response.data.token,
+            refreshToken: result.refreshToken || response.data.refreshToken,
+          },
         })
       }
       // console.log('response3', response.data);

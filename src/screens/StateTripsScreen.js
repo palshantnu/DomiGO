@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { View, Text, FlatList, StyleSheet, TouchableOpacity } from 'react-native';
 import dayjs from 'dayjs';
@@ -6,6 +6,7 @@ import Header from '../components/Header';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { GET_STATE_WISE_TRIPS } from '../redux/actions/action-creator';
+import axiosinstance from '../axios/axiosinstance';
 import { connect } from 'react-redux';
 import Ionicons from "react-native-vector-icons/Ionicons";
 
@@ -141,12 +142,62 @@ const IMPACT_COLORS = {
     'High Impact': '#dc3c41',
 };
 
+// Trip type "Traveling Through" aur type of day "Working" ke ids (trip-type / type-of-day APIs)
+const TRAVEL_THROUGH_TRIP_TYPE_ID = 9;
+const WORKING_DAY_TYPE_ID = 2;
+
+const isTravelThrough = (item) => Number(item?.tripTypeId) === TRAVEL_THROUGH_TRIP_TYPE_ID;
+
+// Metrics screen ke number par click karke aane par kaunse records dikhane hain
+const METRIC_FILTERS = {
+    daysIn: { title: 'Days In', match: () => true },
+    travel: { title: 'Travel Through Days', match: isTravelThrough },
+    residency: { title: 'Residency Days', match: (item) => !isTravelThrough(item) },
+    working: {
+        title: 'Working Days',
+        match: (item) =>
+            Number(item?.typeOfDayId) === WORKING_DAY_TYPE_ID || item?.typeOfDay?.name === 'Working',
+    },
+};
+
+const itemTime = (item) => new Date(item?.startDate || item?.date || 0).getTime();
+
 const StateTripsScreen = ({ route, GET_STATE_WISE_TRIPS, navigation, stateWiseTrips }) => {
 
     console.log('stateWiseTrips', stateWiseTrips);
 
     const trips = stateWiseTrips ?? [];
-    const { state } = route.params;
+    const { state, metric } = route.params;
+    const metricFilter = METRIC_FILTERS[metric];
+
+    // trip-days/state API "Traveling Through" trips nahi deti, isliye Metrics se aane par
+    // is saal ki wo trips calendar API se laate hain (jo is state me aayi)
+    const [travelTrips, setTravelTrips] = useState([]);
+    const loadTravelTrips = useCallback(async () => {
+        const year = new Date().getFullYear();
+        try {
+            const res = await axiosinstance.get('dashboard/v2/calendar/week', {
+                params: { start: `${year}-01-01`, end: `${year}-12-31` },
+            });
+            const seen = new Set();
+            const list = [];
+            Object.values(res?.data?.result || {}).forEach((items) => {
+                (Array.isArray(items) ? items : []).forEach((item) => {
+                    if (item?.kind !== 'trip' || seen.has(item.id)) return;
+                    if (!isTravelThrough(item) || item.destinationState !== state) return;
+                    seen.add(item.id);
+                    list.push({
+                        ...item,
+                        daysSpent: item.daysSpent ?? 1,
+                        typeName: item.typeName || item.tripType?.name || 'Traveling Through',
+                    });
+                });
+            });
+            setTravelTrips(list);
+        } catch (e) {
+            console.log('loadTravelTrips error', e?.message || e);
+        }
+    }, [state]);
     console.log('state>>>>>>>', state);
 
 
@@ -157,8 +208,17 @@ const StateTripsScreen = ({ route, GET_STATE_WISE_TRIPS, navigation, stateWiseTr
     useFocusEffect(
         useCallback(() => {
             GET_STATE_WISE_TRIPS({ state: state });
-        }, [state])
+            if (metricFilter) loadTravelTrips();
+        }, [state, metricFilter, loadTravelTrips])
     );
+
+    const visibleTrips = useMemo(() => {
+        if (!metricFilter) return trips;
+        const ids = new Set(trips.map((t) => t.id));
+        return [...trips, ...travelTrips.filter((t) => !ids.has(t.id))]
+            .filter(metricFilter.match)
+            .sort((a, b) => itemTime(b) - itemTime(a));
+    }, [trips, travelTrips, metricFilter]);
 
 
     const isTripKind = (item) =>
@@ -174,12 +234,13 @@ const StateTripsScreen = ({ route, GET_STATE_WISE_TRIPS, navigation, stateWiseTr
         return dayjs(dateStr).format(format);
     };
 
-    const stateName = trips?.[0]?.destinationState ?? 'State';
+    // Pehla record starting day ho to uska destinationState null hota hai
+    const stateName = state || trips?.[0]?.destinationState || 'State';
 
-    const totalTrips = trips?.length;
-    const totalDays = trips?.reduce((sum, i) => sum + i.daysSpent, 0);
+    const totalTrips = visibleTrips?.length;
+    const totalDays = visibleTrips?.reduce((sum, i) => sum + (Number(i.daysSpent) || 0), 0);
 
-    const sortedByDate = [...trips]?.sort(
+    const sortedByDate = [...visibleTrips]?.sort(
         (a, b) => new Date(a.startDate) - new Date(b.startDate)
     );
 
@@ -223,6 +284,9 @@ const StateTripsScreen = ({ route, GET_STATE_WISE_TRIPS, navigation, stateWiseTr
                 <View style={styles.container}>
                     <View style={styles.header}>
                         <Text style={styles.stateTitle}>{stateName}</Text>
+                        {metricFilter && (
+                            <Text style={styles.metricTitle}>{metricFilter.title}</Text>
+                        )}
 
                         <View style={styles.headerRow}>
                             <Text style={styles.headerMeta}>
@@ -254,8 +318,11 @@ const StateTripsScreen = ({ route, GET_STATE_WISE_TRIPS, navigation, stateWiseTr
 
                     {/* ===== TRIPS LIST ===== */}
                     <FlatList
-                        data={trips}
+                        data={visibleTrips}
                         keyExtractor={(item) => item.id.toString()}
+                        ListEmptyComponent={
+                            <Text style={styles.emptyText}>No records found</Text>
+                        }
                         contentContainerStyle={{ padding: 16 }}
                         renderItem={({ item }) => (
                             // <View style={styles.card}>
@@ -280,6 +347,8 @@ const StateTripsScreen = ({ route, GET_STATE_WISE_TRIPS, navigation, stateWiseTr
                                                     {item.state}
                                                 </Text>}
 
+                                            {/* Calendar API wali travel trips me impactLevel nahi aata */}
+                                            {!!item.impactLevel && (
                                             <View
                                                 style={[
                                                     styles.impactBadge,
@@ -298,6 +367,7 @@ const StateTripsScreen = ({ route, GET_STATE_WISE_TRIPS, navigation, stateWiseTr
                                                     {item.impactLevel}
                                                 </Text>
                                             </View>
+                                            )}
                                         </View>
 
                                         <View style={styles.cardFooter}>
@@ -385,6 +455,19 @@ const styles = StyleSheet.create({
 
     headerMeta: {
         color: '#6e6e73',
+    },
+
+    metricTitle: {
+        fontSize: 14,
+        fontWeight: '600',
+        color: '#289FDE',
+        marginTop: 4,
+    },
+
+    emptyText: {
+        textAlign: 'center',
+        color: '#6e6e73',
+        marginTop: 40,
     },
 
     riskBadge: {
