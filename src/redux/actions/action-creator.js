@@ -1006,6 +1006,24 @@ export function GET_COMPLIANCE_SCORE() {
   }
 }
 
+// v3 compliance score (detailed breakdown) for the Compliance Score screen.
+// Returns the result directly; the v2 action above still feeds the Home screen.
+export function GET_COMPLIANCE_SCORE_V3() {
+  return async () => {
+    try {
+      const response = await axiosinstance.get('dashboard/v3/compliance-score')
+      const responseJson = response.data;
+      if (responseJson?.success || responseJson?.message == 'Success') {
+        return Promise.resolve(responseJson.result)
+      }
+      return Promise.reject(responseJson)
+    } catch (e) {
+      console.log('catch error API COMPLIANCE_SCORE_V3_FAILURE', e)
+      return Promise.reject(CommonError)
+    }
+  }
+}
+
 export function GET_NOTIFICATION() {
   return async (dispatch) => {
     try {

@@ -114,6 +114,16 @@ export default function SettingsScreen() {
               </View>
               <Ionicons name="chevron-forward" size={18} color="#999" />
             </TouchableOpacity>
+            <TouchableOpacity style={styles.row} onPress={() => navigation.navigate('ComplianceScore')}>
+              <View style={styles.rowLeft}>
+                <Ionicons name="shield-checkmark-outline" size={24} color={colors.primary} />
+                <View style={{ width: '100%' }}>
+                  <Text style={styles.title}>Compliance Score</Text>
+                  <Text style={styles.subtitle}>See how your score is calculated</Text>
+                </View>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color="#999" />
+            </TouchableOpacity>
             <TouchableOpacity style={styles.row}>
               <TouchableOpacity style={styles.rowLeft}
               onPress={() => navigation.navigate('ResidencyHistory')}>

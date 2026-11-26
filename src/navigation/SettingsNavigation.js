@@ -23,6 +23,7 @@ import AboutUsScreen from '../screens/AboutUsScreen';
 import SubscriptionScreen from '../screens/SubscriptionScreen';
 import MyLocationsScreen from '../screens/MyLocationsScreen';
 import AddTertiaryLocationScreen from '../screens/AddTertiaryLocationScreen';
+import ComplianceScoreScreen from '../screens/ComplianceScoreScreen';
 
 
 export default function SettingsNavigation() {
@@ -127,6 +128,11 @@ export default function SettingsNavigation() {
       <Stack.Screen
         name="AddTertiaryLocation"
         component={AddTertiaryLocationScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="ComplianceScore"
+        component={ComplianceScoreScreen}
         options={{ headerShown: false }}
       />
     </Stack.Navigator>

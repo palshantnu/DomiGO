@@ -110,6 +110,16 @@ const getDefaultOption = (list, selectedId) => {
     return found ? { key: found.id, value: found.name } : null;
 };
 
+// Master lists carry a placeholder row named "Default" (its id differs per list,
+// e.g. trip type 6, trip mode 2), so a selection is valid only if it exists in the
+// list shown to the user and is not that placeholder. Id 1 is a real option
+// (e.g. "Flight", "Business"), so it is not treated as unselected.
+const isValidSelection = (list, selectedId) => {
+    if (selectedId === null || selectedId === undefined || selectedId === "") return false;
+    const found = list?.find((i) => Number(i.id) === Number(selectedId));
+    return !!found && String(found.name ?? "").trim().toLowerCase() !== "default";
+};
+
 // A working day that doesn't specify hours is treated as a full day
 const DEFAULT_WORKING_HOURS = 8;
 const MAX_WORKING_HOURS = 24;
@@ -674,6 +684,30 @@ const DayEntryScreen = ({
 
     /* ---------------- SAVE ---------------- */
 
+    // Edit validation. Trip edit: Travelling is always Yes, so Trip Type / Mode are
+    // always required. Missing Day edit: they are required only when Travelling = Yes.
+    // Work Location / Nature / Activity are required only on a Working day (both cases).
+    // Returns the first error message, or null when the form is valid.
+    const getEditValidationError = () => {
+        const travelling = isTrip || isTravelling;
+
+        if (!isValidSelection(typeOfDayList, typeOfDay)) return "Please select Type of Day";
+
+        if (travelling) {
+            // Validate against the filtered list: that is what the dropdown shows
+            if (!isValidSelection(filteredTripTypeList, tripType)) return "Please select Trip Type";
+            if (!isValidSelection(tripModeList, tripMode)) return "Please select Mode of Travel";
+        }
+
+        if (isWorkingDay) {
+            if (!isValidSelection(workLocationTypeList, workLocationType)) return "Please select Work Location Type";
+            if (!isValidSelection(natureOfWorkTypeList, natureOfWorkType)) return "Please select Nature of Work";
+            if (!isValidSelection(workActivityTypeList, workActivityType)) return "Please select Work Activity";
+        }
+
+        return null;
+    };
+
     const handleSave = async () => {
 
         console.log({
@@ -684,6 +718,15 @@ const DayEntryScreen = ({
         if (!typeOfDay) {
             CustomToast.show("Please select Type of Day");
             return;
+        }
+
+        // Edit only: stop before building the payload / calling the Update API
+        if (isEdit) {
+            const editError = getEditValidationError();
+            if (editError) {
+                CustomToast.show(editError);
+                return;
+            }
         }
 
         if (isWorkingDay) {
