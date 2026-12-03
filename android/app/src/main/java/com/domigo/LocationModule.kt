@@ -258,8 +258,56 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
             }
         }
 
+    // Settings > Notifications ka "Location" toggle (JS se)
+    @ReactMethod
+    fun setLocationAlertsEnabled(enabled: Boolean) {
+        LocationAlerts.setEnabled(context, enabled)
+    }
+
+    // Bheji gayi location alerts (JSON array string); JS inhe Notifications list me daalta hai
+    @ReactMethod
+    fun consumeLocationAlertLog(promise: Promise) {
+        try {
+            promise.resolve(consumeLocationAlertInboxLog(context))
+        } catch (e: Exception) {
+            promise.reject("CONSUME_FAILED", e.message, e)
+        }
+    }
+
+    // App khuli ho tab aaya FCM push dikhane ke liye
+    @ReactMethod
+    fun showNotification(title: String, body: String) {
+        showPushNotification(context, title, body)
+    }
+
+    // Report download: cache wali file ko Downloads/DomiGO me save + "Download complete"
+    // notification. Resolve: file ka content:// URI
+    @ReactMethod
+    fun saveFileToDownloads(path: String, fileName: String, mimeType: String, promise: Promise) {
+        try {
+            val uri = FileDownloads.saveToDownloads(context, path, fileName, mimeType)
+            FileDownloads.showDownloadedNotification(context, uri, fileName, mimeType)
+            promise.resolve(uri.toString())
+        } catch (e: Exception) {
+            promise.reject("SAVE_FAILED", e.message ?: "Unable to save file", e)
+        }
+    }
+
+    // File ko PDF viewer (ya us type ke app) me kholo. Resolve false = koi app nahi mila
+    @ReactMethod
+    fun openFileUri(uri: String, mimeType: String, promise: Promise) {
+        try {
+            promise.resolve(FileDownloads.open(context, android.net.Uri.parse(uri), mimeType))
+        } catch (e: Exception) {
+            promise.reject("OPEN_FAILED", e.message ?: "Unable to open file", e)
+        }
+    }
+
     @ReactMethod
     fun startLocationTracking() {
+        // User ne tracking chahi hai: location alerts (disabled / not always / missing / spoofing) chalu
+        LocationAlerts.setTrackingActive(context, true)
+
         if (isTracking) {
             Log.d(TAG, "Location tracking already started")
             return
@@ -279,6 +327,7 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
             sendEvent("onLocationError", Arguments.createMap().apply {
                 putString("error", "Location permission not granted")
             })
+            LocationAlerts.onPermissionMissing(context)
             return
         }
 
@@ -312,6 +361,9 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
 
     @ReactMethod
     fun stopLocationTracking() {
+        // Logout / inactive device / user ne band ki: location alerts bhi band
+        LocationAlerts.setTrackingActive(context, false)
+
         if (!isTracking) {
             Log.d(TAG, "Location tracking already stopped")
             return
@@ -333,6 +385,7 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
     @ReactMethod
     fun clearUserData() {
         Log.d(TAG, "clearUserData called")
+        LocationAlerts.setTrackingActive(context, false)
         resetUserTrackingData()
         domigoToken = ""
         prefs.edit().remove(PREF_ACTIVE_USER_ID).apply()
@@ -422,6 +475,9 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
             override fun onLocationChanged(location: Location) {
                 Log.d(TAG, "New location: ${location.latitude}, ${location.longitude}, Accuracy: ${location.accuracy}")
 
+                // Spoofing (mock GPS) alert + aaj location aayi (missing location check ke liye)
+                LocationAlerts.onLocation(context, location)
+
                 // if (isLocationMocked(location)) {
 
                 //     Log.e(TAG, "🚨 FAKE GPS DETECTED")
@@ -472,6 +528,8 @@ class LocationModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
                     putString("provider", provider)
                     putString("status", "disabled")
                 })
+                // Phone ki location (GPS) poori band hui to "Forget Something?" alert
+                LocationAlerts.onProviderDisabled(context)
             }
         }
 

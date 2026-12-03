@@ -27,7 +27,8 @@ import { connect, useDispatch } from 'react-redux';
 import startTracking, { stopTracking } from '../helpers/LocationTracker';
 import { startDomigoTracking } from '../helpers/MainTracker';
 import DomigoTracker from '../helpers/MainTracker';
-import { GET_FINAL_YEAR_PROGRESS, GET_STATE_WISE_RESIDENCY, GET_COMPLIANCE_SCORE, UPDATE_STATE_THRESHOLD, GET_USER_LOCATIONS } from '../redux/actions/action-creator';
+import { GET_FINAL_YEAR_PROGRESS, GET_STATE_WISE_RESIDENCY, GET_COMPLIANCE_SCORE, UPDATE_STATE_THRESHOLD, GET_USER_LOCATIONS, GET_NOTIFICATION_PREFERENCES } from '../redux/actions/action-creator';
+import { applyNotificationPreferences } from '../helpers/notificationPreferences';
 import { ensureLocationReady } from '../helpers/locationHandler';
 import { forceEnableGPS } from '../helpers/locationGuard';
 import { checkGPSStatus } from '../helpers/gpsStatus';
@@ -273,6 +274,14 @@ const HomeScreen = ({ GET_FINAL_YEAR_PROGRESS, GET_STATE_WISE_RESIDENCY, GET_COM
         const timer = setTimeout(navigateToAddState, 400);
         return () => clearTimeout(timer);
     }, [showStateModal]);
+
+    // App khulne par backend ka "Location" notification toggle native ko do, taaki
+    // native location alerts (disabled / not always / missing / spoofing) usi ke hisaab se chalein
+    useEffect(() => {
+        dispatch(GET_NOTIFICATION_PREFERENCES())
+            .then(applyNotificationPreferences)
+            .catch((e) => console.log('notification preferences sync failed', e));
+    }, [dispatch]);
 
     // useEffect(()=>{
     useGPSListener(setIsGPSOn);
@@ -802,12 +811,16 @@ const HomeScreen = ({ GET_FINAL_YEAR_PROGRESS, GET_STATE_WISE_RESIDENCY, GET_COM
 
                         <TouchableOpacity
                             style={styles.metricBox}
-                            onPress={() => navigation.navigate('ReportsExport')}
+                            // onPress={() => navigation.navigate('ReportsExport')}
+                            onPress={() => navigation.navigate('ComplianceScore')}
                         >
                             <FeatureGateWrapper feature={FEATURES.READINESS_SCORE} featureName="Readiness Score">
 
                                 <Text style={styles.metricValue}>
-                                    {complianceScore?.complianceScore ?? 0}%
+                                    {/* v3 points (e.g. 291/780) ko % me dikhao, Readiness Score screen se match */}
+                                    {complianceScore?.maxScore
+                                        ? Math.round((Number(complianceScore.complianceScore) || 0) / complianceScore.maxScore * 100)
+                                        : (complianceScore?.complianceScore ?? 0)}%
                                 </Text>
                                 <Text style={styles.metricLabel}>Readiness</Text>
                                 <Text style={[styles.metricLabel, { marginTop: 0 }]}> Score</Text>

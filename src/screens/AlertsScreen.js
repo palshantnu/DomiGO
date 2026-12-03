@@ -1,100 +1,164 @@
-import React, { useEffect } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
   ScrollView,
+  FlatList,
+  RefreshControl,
+  ActivityIndicator,
 } from "react-native";
 import LinearGradient from "react-native-linear-gradient";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Ionicons from "react-native-vector-icons/Ionicons";
 import colors from "../theme/colors";
-import { connect, useDispatch } from "react-redux";
-import { GET_NOTIFICATION, } from '../redux/actions/action-creator';
+import { connect } from "react-redux";
+import { GET_NOTIFICATION, MARK_NOTIFICATIONS_READ } from '../redux/actions/action-creator';
 import { useFocusEffect } from "@react-navigation/native";
+import { CustomToast } from "../helpers/CommonHelpers";
 
+// Backend category (GET notifications -> category). Purani notifications me category null
+// aati hai, wo "General" (SYSTEM) me dikhti hain.
+const CATEGORIES = {
+  LOCATION: { label: 'Location', icon: 'location-outline', color: '#FF9500' },
+  TRIPS: { label: 'Trips', icon: 'airplane-outline', color: '#007AFF' },
+  THRESHOLD_ALERTS: { label: 'Threshold', icon: 'warning-outline', color: '#FF3B30' },
+  DATA: { label: 'Data', icon: 'analytics-outline', color: '#5856D6' },
+  RESIDENCY_RECORDS: { label: 'Records', icon: 'document-text-outline', color: '#34C759' },
+  SYSTEM: { label: 'General', icon: 'notifications-outline', color: '#8E8E93' },
+};
+const FILTERS = ['ALL', ...Object.keys(CATEGORIES)];
 
-const AlertsScreen = ({ GET_NOTIFICATION, notifications }) => {
-  const dispatch = useDispatch();
+const getCategory = (item) => {
+  const key = String(item?.category || '').toUpperCase();
+  return CATEGORIES[key] ? key : 'SYSTEM';
+};
 
-  const alerts = [
-    {
-      id: 1,
-      title: "Residency Threshold Alert",
-      type: "Urgent",
-      icon: "warning-outline",
-      description:
-        "You are approaching the 165-day threshold in New York. Review your recent records.",
-      time: "2 hours ago",
-      action: "View Details",
-      color: "#FF3B30",
-    },
-    {
-      id: 2,
-      title: "New Tax Document Available",
-      type: "Info",
-      icon: "document-text-outline",
-      description:
-        "Your annual tax residency summary for FY 2023-2024 is now available for download.",
-      time: "Yesterday",
-      action: "Download",
-      color: "#007AFF",
-    },
-    {
-      id: 3,
-      title: "Record Added Successfully",
-      type: "Success",
-      icon: "checkmark-circle-outline",
-      description:
-        "Your stay in California from June 1st to June 10th has been added to your records.",
-      time: "3 days ago",
-      color: "#34C759",
-    },
-    {
-      id: 4,
-      title: "Update Your Profile",
-      type: "Info",
-      icon: "person-circle-outline",
-      description:
-        "Ensure your residency rules are up-to-date to avoid discrepancies.",
-      time: "1 week ago",
-      action: "Go to Profile",
-      color: "#007AFF",
-    },
-    {
-      id: 5,
-      title: "System Maintenance and Updates",
-      icon: "information-circle-outline",
-      description:
-        "Our services will be temporarily unavailable for maintenance on July 20th, 2 AM - 4 AM EST.",
-      time: "2 weeks ago",
-      color: "#999",
-    },
-  ];
+// Notification tap par kaunsi screen khule
+const CATEGORY_ROUTES = {
+  LOCATION: { name: 'Calendar' },
+  TRIPS: { name: 'Calendar' },
+  THRESHOLD_ALERTS: { name: 'Dashboard', params: { screen: 'Home' } },
+  DATA: { name: 'Settings', params: { screen: 'ComplianceScore', initial: false } },
+  RESIDENCY_RECORDS: { name: 'Settings', params: { screen: 'ResidencyHistory', initial: false } },
+};
 
-  useEffect(() => {
-    dispatch(GET_NOTIFICATION)
-  }, []);
-  useEffect(() => {
-    GET_NOTIFICATION()
-  }, []);
-
- useFocusEffect(
-    React.useCallback(() => {
-      GET_NOTIFICATION()
-    }, [])
-  );
-
-  const formatDate = (date) => {
-  return new Date(date).toLocaleDateString("en-GB", {
+const formatTime = (date) => {
+  const time = new Date(date).getTime();
+  if (!Number.isFinite(time)) return '';
+  const diffMin = Math.floor((Date.now() - time) / 60000);
+  if (diffMin < 1) return 'Just now';
+  if (diffMin < 60) return `${diffMin} min ago`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays === 1) return 'Yesterday';
+  if (diffDays < 7) return `${diffDays} days ago`;
+  return new Date(time).toLocaleDateString("en-GB", {
     day: "2-digit",
     month: "short",
     year: "numeric",
   });
 };
 
-  console.log('notificationssss', notifications);
+const AlertsScreen = ({ navigation, GET_NOTIFICATION, MARK_NOTIFICATIONS_READ, notifications }) => {
+  const [filter, setFilter] = useState('ALL');
+  const [refreshing, setRefreshing] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  const load = useCallback(async (isPull = false) => {
+    if (isPull) setRefreshing(true);
+    else setLoading(true);
+    try {
+      await GET_NOTIFICATION();
+    } catch (e) {
+      if (isPull) CustomToast.show('Unable to load notifications');
+    } finally {
+      setRefreshing(false);
+      setLoading(false);
+    }
+  }, [GET_NOTIFICATION]);
+
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load])
+  );
+
+  const sorted = useMemo(
+    () =>
+      [...(Array.isArray(notifications) ? notifications : [])].sort(
+        (a, b) => new Date(b?.createdAt) - new Date(a?.createdAt)
+      ),
+    [notifications]
+  );
+
+  const unreadByCategory = useMemo(() => {
+    const counts = { ALL: 0 };
+    sorted.forEach((n) => {
+      if (n?.isRead) return;
+      counts.ALL += 1;
+      const key = getCategory(n);
+      counts[key] = (counts[key] || 0) + 1;
+    });
+    return counts;
+  }, [sorted]);
+
+  const visible = useMemo(
+    () => (filter === 'ALL' ? sorted : sorted.filter((n) => getCategory(n) === filter)),
+    [sorted, filter]
+  );
+
+  const markRead = (ids) =>
+    MARK_NOTIFICATIONS_READ(ids).catch(() => CustomToast.show('Unable to mark as read'));
+
+  const onPressItem = (item) => {
+    if (!item?.isRead) markRead([item.id]);
+    const route = CATEGORY_ROUTES[getCategory(item)];
+    if (route) navigation.navigate(route.name, route.params);
+  };
+
+  const markAllRead = () => {
+    const ids = visible.filter((n) => !n?.isRead).map((n) => n.id);
+    if (ids.length) markRead(ids);
+  };
+
+  const renderItem = ({ item }) => {
+    const categoryKey = getCategory(item);
+    const category = CATEGORIES[categoryKey];
+    const unread = !item?.isRead;
+    return (
+      <TouchableOpacity
+        activeOpacity={0.8}
+        onPress={() => onPressItem(item)}
+        style={[styles.card, unread && styles.cardUnread]}
+      >
+        <View style={styles.row}>
+          <View style={styles.rowLeft}>
+            <View style={[styles.iconWrap, { backgroundColor: `${category.color}1A` }]}>
+              <Ionicons name={category.icon} size={18} color={category.color} />
+            </View>
+            <Text style={[styles.cardTitle, unread && styles.cardTitleUnread]} numberOfLines={2}>
+              {item?.title}
+            </Text>
+          </View>
+          {unread && <View style={styles.unreadDot} />}
+        </View>
+
+        {!!item?.description && item.description !== item.title && (
+          <Text style={styles.desc}>{item.description}</Text>
+        )}
+
+        <View style={styles.footer}>
+          <View style={[styles.badge, { backgroundColor: `${category.color}1A` }]}>
+            <Text style={[styles.badgeText, { color: category.color }]}>{category.label}</Text>
+          </View>
+          <Text style={styles.time}>{formatTime(item?.createdAt)}</Text>
+        </View>
+      </TouchableOpacity>
+    );
+  };
 
   return (
     <LinearGradient
@@ -107,119 +171,79 @@ const AlertsScreen = ({ GET_NOTIFICATION, notifications }) => {
       <SafeAreaView edges={['top', 'left', 'right']} style={styles.container}>
         <View style={styles.header}>
           <Text style={styles.headerTitle}>Alerts & Notifications</Text>
+          {visible.some((n) => !n?.isRead) && (
+            <TouchableOpacity style={styles.markAll} onPress={markAllRead}>
+              <Text style={styles.markAllText}>Mark all read</Text>
+            </TouchableOpacity>
+          )}
         </View>
-        <ScrollView showsVerticalScrollIndicator={false}>
 
-          {alerts.map((item) => (
-            <View key={item?.id} style={styles.card}>
-              <View style={styles.row}>
-                <View style={styles.rowLeft}>
-                  <Ionicons
-                    name={item?.icon}
-                    size={20}
-                    color={item?.color || "#333"}
-                  />
-                  <Text style={styles.cardTitle}>{item?.title}</Text>
-                </View>
-                {item?.type && (
-                  <View
-                    style={[
-                      styles.badge,
-                      item?.type === "Urgent"
-                        ? styles.badgeUrgent
-                        : item?.type === "Success"
-                          ? styles.badgeSuccess
-                          : styles.badgeInfo,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.badgeText,
-                        item?.type === "Urgent"
-                          ? { color: "#FF3B30" }
-                          : item?.type === "Success"
-                            ? { color: "#34C759" }
-                            : { color: "#007AFF" },
-                      ]}
-                    >
-                      {item?.type}
-                    </Text>
-                  </View>
-                )}
-              </View>
-              {
-                item?.id == '5' ?
-                  <Text style={styles.desc}>{notifications[0]?.description}</Text>
-                  :
-                  <Text style={styles.desc}>{item?.description}</Text>
-              }
-              <Text style={styles.desc}>{item?.description}</Text>
-              <View style={styles.footer}>
-                <Text style={styles.time}>{item?.time}</Text>
-                {item?.action && (
-                  <TouchableOpacity style={styles.actionButton}>
-                    <Text style={styles.actionText}>{item?.action}</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            </View>
-          ))}
-
-
-          {notifications?.map((item) => (
-            <View key={`api-${item?.id}`} style={styles.card}>
-              <View style={styles.row}>
-                <View style={styles.rowLeft}>
-                  <Ionicons
-                    name="notifications-outline"
-                    size={20}
-                    color={colors.primary}
-                  />
-
-                  <Text style={styles.cardTitle}>
-                    {item?.title}
+        <View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.chips}
+          >
+            {FILTERS.map((key) => {
+              const active = filter === key;
+              const count = unreadByCategory[key] || 0;
+              return (
+                <TouchableOpacity
+                  key={key}
+                  onPress={() => setFilter(key)}
+                  style={[styles.chip, active && styles.chipActive]}
+                >
+                  <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                    {key === 'ALL' ? 'All' : CATEGORIES[key].label}
                   </Text>
-                </View>
+                  {count > 0 && (
+                    <View style={[styles.chipCount, active && styles.chipCountActive]}>
+                      <Text style={[styles.chipCountText, active && { color: colors.primary }]}>
+                        {count}
+                      </Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
 
-                <View style={[styles.badge, styles.badgeInfo]}>
-                  <Text style={[styles.badgeText, { color: "#007AFF" }]}>
-                    Info
-                  </Text>
-                </View>
+        <FlatList
+          data={visible}
+          keyExtractor={(item) => `notification-${item?.id}`}
+          renderItem={renderItem}
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{ paddingTop: 4, paddingBottom: 60, flexGrow: 1 }}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />
+          }
+          ListEmptyComponent={
+            loading ? (
+              <ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} />
+            ) : (
+              <View style={styles.empty}>
+                <Ionicons name="notifications-off-outline" size={40} color="#bbb" />
+                <Text style={styles.emptyText}>No notifications yet</Text>
               </View>
-
-              <Text style={styles.desc}>
-                {item?.description}
-              </Text>
-
-              <View style={styles.footer}>
-                <Text style={styles.time}>
-                  {/* {/* {new Date(item.createdAt).toLocaleDateString()} */}
-                    {formatDate(item?.createdAt)} 
-                </Text>
-              </View>
-            </View>
-          ))}
-
-          <View style={{ height: 60 }} />
-        </ScrollView>
+            )
+          }
+        />
       </SafeAreaView>
     </LinearGradient>
   );
-}
+};
 
 
 function mapStateToProps(state) {
   return {
-    userData: state.auth.userData,
-    loginToken: state.auth.loginToken,
-    notifications: state.common.notifications
+    notifications: state.common.notifications,
   };
 }
 
-
 const mapDispatchToProps = {
   GET_NOTIFICATION,
+  MARK_NOTIFICATIONS_READ,
 };
 
 export default connect(mapStateToProps, mapDispatchToProps)(AlertsScreen);
@@ -227,7 +251,6 @@ export default connect(mapStateToProps, mapDispatchToProps)(AlertsScreen);
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    // backgroundColor: "#fff",
   },
   header: {
     height: 60,
@@ -240,6 +263,59 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: "600",
     color: "#000",
+  },
+  markAll: {
+    position: 'absolute',
+    right: 15,
+    paddingVertical: 6,
+  },
+  markAllText: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: colors.primary,
+  },
+  chips: {
+    paddingHorizontal: 15,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 18,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#e5e5e5',
+  },
+  chipActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  chipText: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: '#333',
+  },
+  chipTextActive: {
+    color: '#fff',
+  },
+  chipCount: {
+    marginLeft: 6,
+    minWidth: 18,
+    paddingHorizontal: 5,
+    borderRadius: 9,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+  },
+  chipCountActive: {
+    backgroundColor: '#fff',
+  },
+  chipCountText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#fff',
   },
   card: {
     backgroundColor: "#fff",
@@ -255,6 +331,10 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
     elevation: 1,
   },
+  cardUnread: {
+    borderColor: 'rgba(0,122,255,0.25)',
+    backgroundColor: '#F7FAFF',
+  },
   row: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -263,19 +343,36 @@ const styles = StyleSheet.create({
   rowLeft: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 10,
     flex: 1,
+  },
+  iconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   cardTitle: {
     fontSize: 15,
-    fontWeight: "600",
+    fontWeight: "500",
     color: "#000",
     flexShrink: 1,
+  },
+  cardTitleUnread: {
+    fontWeight: '700',
+  },
+  unreadDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#007AFF',
+    marginLeft: 8,
   },
   desc: {
     fontSize: 13,
     color: "#555",
-    marginTop: 6,
+    marginTop: 8,
     lineHeight: 18,
   },
   footer: {
@@ -293,31 +390,19 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 12,
   },
-  badgeUrgent: {
-    backgroundColor: "rgba(255,59,48,0.1)",
-  },
-  badgeSuccess: {
-    backgroundColor: "rgba(52,199,89,0.1)",
-  },
-  badgeInfo: {
-    backgroundColor: "rgba(0,122,255,0.1)",
-  },
   badgeText: {
     fontSize: 11,
     fontWeight: "600",
   },
-  actionButton: {
-    backgroundColor: colors.primary,
-    paddingVertical: 5,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    // borderWidth: 0.5,
-    borderColor: '#ccc',
-
+  empty: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingTop: 80,
+    gap: 10,
   },
-  actionText: {
-    fontSize: 13,
-    fontWeight: "500",
-    color: "#fff", padding: 5
+  emptyText: {
+    fontSize: 14,
+    color: '#999',
   },
 });

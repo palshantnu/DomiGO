@@ -54,6 +54,7 @@ import {
   UPDATE_STATE_THRESHOLD_FAILURE,
   NOTIFICATION_FAILURE,
   GET_NOTIFICATION_SUCCESS,
+  NOTIFICATIONS_MARKED_READ,
   GET_TYPE_OF_DAY_LIST_SUCCESS,
   GET_STATES_LIST_SUCCESS,
   ADD_MISSINGDAY_SUCCESS,
@@ -979,7 +980,9 @@ export function GET_COMPLIANCE_SCORE() {
   return async (dispatch) => {
     try {
       // const response = await axiosinstance.get('dashboard/compliance-score')
-      const response = await axiosinstance.get('dashboard/v2/compliance-score')
+      // const response = await axiosinstance.get('dashboard/v2/compliance-score')
+      // v3: same data as the Readiness Score screen, so Home box and screen match
+      const response = await axiosinstance.get('dashboard/v3/compliance-score')
       const responseJson = response.data;
       // console.log('responseSTATEJson-=>', responseJson);
 
@@ -1050,6 +1053,123 @@ export function GET_NOTIFICATION() {
       })
       console.log('catch error API NOTIFICATION_FAILURE', e)
       return Promise.reject(CommonError)
+    }
+  }
+}
+
+// PATCH notifications/read { notificationIds } — list turant read dikhti hai, API fail ho to wapas unread
+export function MARK_NOTIFICATIONS_READ(notificationIds) {
+  return async (dispatch) => {
+    const ids = (notificationIds || []).map(Number).filter((id) => Number.isFinite(id));
+    if (!ids.length) return { updatedCount: 0 };
+    dispatch({ type: NOTIFICATIONS_MARKED_READ, payload: { ids, isRead: true } });
+    try {
+      const response = await axiosinstance.patch('notifications/read', { notificationIds: ids });
+      const responseJson = response.data;
+      if (responseJson?.success || responseJson?.message == 'Success') {
+        return responseJson.result || {};
+      }
+      throw responseJson;
+    } catch (e) {
+      console.log('catch error API MARK_NOTIFICATIONS_READ', e);
+      dispatch({ type: NOTIFICATIONS_MARKED_READ, payload: { ids, isRead: false } });
+      return Promise.reject(e?.response?.data || e || CommonError);
+    }
+  };
+}
+
+// POST notifications/v1 (form-urlencoded): app khud jo notification bhejta hai (jaise Location
+// alerts) use Notifications list me bhi daalne ke liye.
+// userId hamesha bhejo: bina userId ke notification "Application" wali ban sakti hai (sab users ko dikhe).
+export function CREATE_NOTIFICATION_V1({
+  title,
+  description,
+  userId,
+  type = 'IN_APP', // BANNER | IN_APP
+  category = 'SYSTEM', // LOCATION | TRIPS | THRESHOLD_ALERTS | DATA | RESIDENCY_RECORDS | SYSTEM
+  source = 'SYSTEM', // PREFERENCE | SYSTEM
+  notificationKey,
+  metadata,
+}) {
+  return async () => {
+    const fields = { title, description, userId, type, category, source, notificationKey };
+    if (metadata != null) {
+      fields.metadata = typeof metadata === 'string' ? metadata : JSON.stringify(metadata);
+    }
+    const body = Object.keys(fields)
+      .filter((k) => fields[k] !== undefined && fields[k] !== null && fields[k] !== '')
+      .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(String(fields[k]))}`)
+      .join('&');
+    try {
+      const response = await axiosinstance.post('notifications/v1', body, {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      });
+      const responseJson = response.data;
+      if (responseJson?.success || responseJson?.message == 'Success') {
+        return responseJson.result;
+      }
+      throw responseJson;
+    } catch (e) {
+      console.log('catch error API CREATE_NOTIFICATION_V1', e?.response?.data || e);
+      return Promise.reject(e?.response?.data || e || CommonError);
+    }
+  };
+}
+
+// POST push-notification/send: is phone par test push (sirf development / testing ke liye)
+export function SEND_TEST_PUSH_NOTIFICATION({ deviceToken, deviceType, title, body, data }) {
+  return async () => {
+    try {
+      const response = await axiosinstance.post('push-notification/send', {
+        deviceToken,
+        deviceType,
+        title,
+        body,
+        data,
+      });
+      const responseJson = response.data;
+      if (responseJson?.success) return responseJson;
+      throw responseJson;
+    } catch (e) {
+      console.log('catch error API SEND_TEST_PUSH_NOTIFICATION', e?.response?.data || e);
+      return Promise.reject(e?.response?.data || e || CommonError);
+    }
+  };
+}
+
+// Settings > Notifications ke toggles: GET saari preferences laata hai
+export function GET_NOTIFICATION_PREFERENCES() {
+  return async () => {
+    try {
+      const response = await axiosinstance.get('notification-preferences')
+      const responseJson = response.data;
+      if (responseJson?.success || responseJson?.message == 'Success') {
+        return Promise.resolve(responseJson.result || [])
+      }
+      return Promise.reject(responseJson)
+    } catch (e) {
+      console.log('catch error API GET_NOTIFICATION_PREFERENCES', e)
+      return Promise.reject(e?.response?.data || CommonError)
+    }
+  }
+}
+
+// Ek preference on/off: PATCH notification-preferences/{preferenceKey} { enabled }
+export function UPDATE_NOTIFICATION_PREFERENCE(preferenceKey, enabled) {
+  return async () => {
+    try {
+      const response = await axiosinstance.patch(
+        `notification-preferences/${preferenceKey}`,
+        { enabled }
+      )
+      const responseJson = response.data;
+      if (responseJson?.success || responseJson?.message == 'Success') {
+        return Promise.resolve(responseJson)
+      }
+      return Promise.reject(responseJson)
+    } catch (e) {
+      console.log('catch error API UPDATE_NOTIFICATION_PREFERENCE', e)
+      return Promise.reject(e?.response?.data || CommonError)
     }
   }
 }

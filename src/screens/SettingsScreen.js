@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   View,
   Text,
@@ -8,6 +8,7 @@ import {
   Switch,
   Alert,
   ActivityIndicator,
+  Platform,
 } from "react-native";
 import Ionicons from "react-native-vector-icons/Ionicons";
 import MaterialIcons from "react-native-vector-icons/MaterialIcons";
@@ -18,23 +19,101 @@ import colors from "../theme/colors";
 import { useNavigation } from "@react-navigation/native";
 import LinearGradient from "react-native-linear-gradient";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { ICON_AppTheme, ICON_bell, ICON_bell_off, ICON_File_dock, ICON_Language, ICON_Lock, ICON_Menu, ICON_syncdata } from "../assets/svgicon";
+import { ICON_AppTheme, ICON_File_dock, ICON_Language, ICON_Lock, ICON_Menu, ICON_syncdata } from "../assets/svgicon";
 import { useDispatch } from "react-redux";
-import { LOGOUT, CLEAR_USER_SUBSCRIPTION, DELETE_ACCOUNT } from "../redux/actions/action-creator";
+import { LOGOUT, CLEAR_USER_SUBSCRIPTION, DELETE_ACCOUNT, GET_NOTIFICATION_PREFERENCES, UPDATE_NOTIFICATION_PREFERENCE, SEND_TEST_PUSH_NOTIFICATION } from "../redux/actions/action-creator";
+import messaging from "@react-native-firebase/messaging";
 import { CustomToast } from "../helpers/CommonHelpers";
 import { stopDomigoTracking } from "../helpers/MainTracker";
 import DomigoTracker from "../helpers/MainTracker";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useFeatureAccess } from "../hooks/useFeatureAccess";
+import { applyNotificationPreference, applyNotificationPreferences } from "../helpers/notificationPreferences";
+
+// Backend sirf key/label/type/enabled bhejta hai; icon aur subtitle yahan se aate hain
+const NOTIFICATION_PREF_META = {
+  location: { icon: 'location-outline', subtitle: 'Tracking disabled, missing location or spoofing alerts' },
+  trips: { icon: 'airplane-outline', subtitle: 'State boundary crossings and alert locations' },
+  threshold_alerts: { icon: 'warning-outline', subtitle: 'Days left before state residency thresholds' },
+  data: { icon: 'analytics-outline', subtitle: 'Readiness score changes and missing data' },
+  residency_records: { icon: 'document-text-outline', subtitle: 'Missing residency proof documents' },
+};
+
+// Inactivity ka toggle nahi chahiye; backend ise agle push me hata dega, tab tak yahan chhupa rahega
+const HIDDEN_PREF_KEYS = ['inactivity'];
 
 export default function SettingsScreen() {
   const dispatch = useDispatch();
-  const [deadlineReminders, setDeadlineReminders] = useState(true);
-  const [stateAlerts, setStateAlerts] = useState(true);
+  const [notificationPrefs, setNotificationPrefs] = useState([]);
+  const [prefsLoading, setPrefsLoading] = useState(true);
+  const [updatingKeys, setUpdatingKeys] = useState({});
   const [syncData, setSyncData] = useState(true);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const navigation = useNavigation();
   const { plan, isTrial, trialDaysLeft } = useFeatureAccess();
+
+  const loadNotificationPrefs = useCallback(async () => {
+    setPrefsLoading(true);
+    try {
+      const result = await dispatch(GET_NOTIFICATION_PREFERENCES());
+      applyNotificationPreferences(result);
+      setNotificationPrefs(
+        (Array.isArray(result) ? result : []).filter(
+          (p) => !HIDDEN_PREF_KEYS.includes(p?.preferenceKey)
+        )
+      );
+    } catch (e) {
+      CustomToast.show(e?.message || 'Unable to load notification settings');
+    } finally {
+      setPrefsLoading(false);
+    }
+  }, [dispatch]);
+
+  useEffect(() => {
+    loadNotificationPrefs();
+  }, [loadNotificationPrefs]);
+
+  // Optimistic update: switch turant badlo, API fail ho to purani value wapas
+  const [sendingTestPush, setSendingTestPush] = useState(false);
+  const sendTestPush = async () => {
+    setSendingTestPush(true);
+    try {
+      const deviceToken = await messaging().getToken();
+      await dispatch(
+        SEND_TEST_PUSH_NOTIFICATION({
+          deviceToken,
+          deviceType: Platform.OS === 'ios' ? 'ios' : 'android',
+          title: 'DomiGO test',
+          body: 'Push notifications are working on this device.',
+          data: { type: 'TEST_NOTIFICATION' },
+        })
+      );
+      CustomToast.show('Test push sent');
+    } catch (e) {
+      CustomToast.show(e?.error || e?.message || 'Unable to send test push');
+    } finally {
+      setSendingTestPush(false);
+    }
+  };
+
+  const toggleNotificationPref = async (preferenceKey, enabled) => {
+    const setEnabled = (value) =>
+      setNotificationPrefs((prev) =>
+        prev.map((p) => (p.preferenceKey === preferenceKey ? { ...p, enabled: value } : p))
+      );
+    setEnabled(enabled);
+    setUpdatingKeys((prev) => ({ ...prev, [preferenceKey]: true }));
+    try {
+      await dispatch(UPDATE_NOTIFICATION_PREFERENCE(preferenceKey, enabled));
+      // "Location" ke notifications app khud bhejta hai: native ko bhi batao
+      applyNotificationPreference(preferenceKey, enabled);
+    } catch (e) {
+      setEnabled(!enabled);
+      CustomToast.show(e?.message || 'Unable to update notification setting');
+    } finally {
+      setUpdatingKeys((prev) => ({ ...prev, [preferenceKey]: false }));
+    }
+  };
 
   const getSubscriptionSubtitle = () => {
     if (isTrial) return `Free Trial - ${trialDaysLeft} day${trialDaysLeft !== 1 ? 's' : ''} left`;
@@ -87,29 +166,26 @@ export default function SettingsScreen() {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingBottom: 40 }}
         >
-
-
           <Text style={styles.sectionTitle}>General</Text>
-
           <View style={styles.card}>
+            {/* Profile (pehle "Menu" tha): wahi screen khulti hai jisme profile, password, locations hain */}
             <TouchableOpacity style={styles.row} onPress={() => navigation.navigate('Menu')}>
               <View style={styles.rowLeft}>
-                <ICON_Menu />
+                <Ionicons name="person-circle-outline" size={24} color={colors.primary} />
                 <View style={{ width: '100%' }}>
-                  <Text style={styles.title}>Menu</Text>
-                  <Text style={styles.subtitle}>View your quick access options</Text>
+                  <Text style={styles.title}>Profile</Text>
+                  <Text style={styles.subtitle}>Manage your profile, password & locations</Text>
                 </View>
               </View>
               <Ionicons name="chevron-forward" size={18} color="#999" />
             </TouchableOpacity>
-            <TouchableOpacity style={styles.row} onPress={() => navigation.navigate('ReportsExport')}>
+            {/* Poori row tappable (pehle sirf andar wala hissa tap hota tha, chevron nahi) */}
+            <TouchableOpacity style={styles.row} onPress={() => navigation.navigate('ResidencyHistory')}>
               <View style={styles.rowLeft}>
                 <ICON_File_dock height={24} width={24} />
-                <View>
-                  <Text style={styles.title}>Reports, Exorts & Readiness</Text>
-                  <Text style={styles.subtitle}>
-                    Download your complete residency record
-                  </Text>
+                <View style={{ width: '100%' }}>
+                  <Text style={styles.title}>Residency Records</Text>
+                  <Text style={styles.subtitle}>Manage Residency Records</Text>
                 </View>
               </View>
               <Ionicons name="chevron-forward" size={18} color="#999" />
@@ -118,23 +194,22 @@ export default function SettingsScreen() {
               <View style={styles.rowLeft}>
                 <Ionicons name="shield-checkmark-outline" size={24} color={colors.primary} />
                 <View style={{ width: '100%' }}>
-                  <Text style={styles.title}>Compliance Score</Text>
+                  <Text style={styles.title}>Readiness Score</Text>
                   <Text style={styles.subtitle}>See how your score is calculated</Text>
                 </View>
               </View>
               <Ionicons name="chevron-forward" size={18} color="#999" />
             </TouchableOpacity>
-            <TouchableOpacity style={styles.row}>
-              <TouchableOpacity style={styles.rowLeft}
-              onPress={() => navigation.navigate('ResidencyHistory')}>
-              {/* //  onPress={() => navigation.navigate('ResidencyDeclarationChecklistScreen')}> */}
-                {/* <ICON_Language height={24} width={24} /> */}
+            <TouchableOpacity style={styles.row} onPress={() => navigation.navigate('ReportsExport')}>
+              <View style={styles.rowLeft}>
                 <ICON_File_dock height={24} width={24} />
-                <View style={{ width: '100%' }}>
-                  <Text style={styles.title}>Residency Records</Text>
-                  <Text style={styles.subtitle}>Manage Residency Records</Text>
+                <View>
+                  <Text style={styles.title}>Reports and Exports</Text>
+                  <Text style={styles.subtitle}>
+                    Download your complete residency record
+                  </Text>
                 </View>
-              </TouchableOpacity>
+              </View>
               <Ionicons name="chevron-forward" size={18} color="#999" />
             </TouchableOpacity>
             <TouchableOpacity style={styles.row} onPress={() => navigation.navigate('SubscriptionScreen')}>
@@ -199,41 +274,61 @@ export default function SettingsScreen() {
 
           <Text style={styles.sectionTitle}>Notifications</Text>
           <View style={styles.card}>
-            <View style={styles.row}>
-              <View style={styles.rowLeft}>
-                <ICON_bell height={24} width={24} />
-                <View>
-                  <Text style={styles.title}>Deadline Reminders</Text>
-                  <Text style={styles.subtitle}>
-                    Alerts for upcoming tax residency deadlines
-                  </Text>
+            {prefsLoading ? (
+              <ActivityIndicator style={{ paddingVertical: 16 }} color={colors.primary} />
+            ) : notificationPrefs.length === 0 ? (
+              <TouchableOpacity style={styles.row} onPress={loadNotificationPrefs}>
+                <Text style={styles.subtitle}>Unable to load notification settings. Tap to retry.</Text>
+              </TouchableOpacity>
+            ) : (
+              notificationPrefs.map((pref) => {
+                const meta = NOTIFICATION_PREF_META[pref.preferenceKey] || {};
+                return (
+                  <View key={pref.preferenceKey} style={styles.row}>
+                    <View style={styles.rowLeft}>
+                      <Ionicons
+                        name={meta.icon || 'notifications-outline'}
+                        size={24}
+                        color={colors.primary}
+                      />
+                      <View>
+                        <Text style={styles.title}>{pref.label}</Text>
+                        <Text style={styles.subtitle}>
+                          {meta.subtitle ||
+                            (pref.type === 'BANNER'
+                              ? 'Banner alerts on your device'
+                              : 'Shown in your notification list')}
+                        </Text>
+                      </View>
+                    </View>
+                    <Switch
+                      value={!!pref.enabled}
+                      onValueChange={(value) => toggleNotificationPref(pref.preferenceKey, value)}
+                      disabled={!!updatingKeys[pref.preferenceKey]}
+                      trackColor={{ false: "#ccc", true: '#65C466' }}
+                      thumbColor={"#fff"}
+                    />
+                  </View>
+                );
+              })
+            )}
+            {/* Sirf development build: backend push API se is phone par test notification */}
+            {__DEV__ && (
+              <TouchableOpacity style={styles.row} onPress={sendTestPush} disabled={sendingTestPush}>
+                <View style={styles.rowLeft}>
+                  <Ionicons name="paper-plane-outline" size={24} color={colors.primary} />
+                  <View>
+                    <Text style={styles.title}>Send Test Push (dev)</Text>
+                    <Text style={styles.subtitle}>Sends a push to this device via the backend</Text>
+                  </View>
                 </View>
-              </View>
-              <Switch
-                value={deadlineReminders}
-                onValueChange={setDeadlineReminders}
-                trackColor={{ false: "#ccc", true: '#65C466' }}
-                thumbColor={"#fff"}
-              />
-            </View>
-
-            <View style={styles.row}>
-              <View style={styles.rowLeft}>
-                <ICON_bell_off height={24} width={24} />
-                <View>
-                  <Text style={styles.title}>State Stay Overrun Alerts</Text>
-                  <Text style={styles.subtitle}>
-                    Notify if exceeding permitted days in a state
-                  </Text>
-                </View>
-              </View>
-              <Switch
-                value={stateAlerts}
-                onValueChange={setStateAlerts}
-                trackColor={{ false: "#ccc", true: '#65C466' }}
-                thumbColor={"#fff"}
-              />
-            </View>
+                {sendingTestPush ? (
+                  <ActivityIndicator color={colors.primary} />
+                ) : (
+                  <Ionicons name="chevron-forward" size={18} color="#999" />
+                )}
+              </TouchableOpacity>
+            )}
           </View>
 
           <Text style={styles.sectionTitle}>Data & Privacy</Text>

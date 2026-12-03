@@ -23,10 +23,11 @@ import DayDetailScreen from '../screens/DayDetailScreen';
 import StateTripsScreen from '../screens/StateTripsScreen';
 import { View } from 'react-native';
 import { ICON_ADD, ICON_CALENDAR, ICON_HOME, ICON_NOTIFICATION, ICON_SETTINGS } from '../assets/svgicon';
-import { connect } from 'react-redux';
+import { connect, useSelector } from 'react-redux';
 import { LOGOUT } from '../redux/actions/action-creator';
 import SplashScreen from '../screens/SplashScreen';
 import ReportsExportScreen from '../screens/ReportsExportScreen';
+import ComplianceScoreScreen from '../screens/ComplianceScoreScreen';
 import SimpleTaxCalculationScreen from '../screens/SimpleTaxCalculationScreen';
 import ComplexTaxCalculationScreen from '../screens/ComplexTaxCalculationScreen';
 import DayEntryScreen from '../screens/DayEntryScreen';
@@ -35,6 +36,10 @@ const Stack = createStackNavigator();
 const Tab = createBottomTabNavigator();
 
 function MainTabs() {
+  // Alerts tab par unread notifications ka count
+  const unreadCount = useSelector((state) =>
+    (state.common?.notifications || []).filter((n) => n && !n.isRead).length
+  );
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
@@ -107,7 +112,14 @@ function MainTabs() {
         })}
       /> */}
 
-      <Tab.Screen name="Alerts" component={AlertsScreen} />
+      <Tab.Screen
+        name="Alerts"
+        component={AlertsScreen}
+        options={{
+          tabBarBadge: unreadCount > 0 ? (unreadCount > 99 ? "99+" : unreadCount) : undefined,
+          tabBarBadgeStyle: { fontSize: 10 },
+        }}
+      />
       <Tab.Screen name="Settings" component={SettingsNavigation}
         listeners={({ navigation }) => ({
           tabPress: (e) => {
@@ -199,6 +211,12 @@ const RootNavigator = (props) => {
       <Stack.Screen
         name="ReportsExport"
         component={ReportsExportScreen}
+        options={{ headerShown: false }}
+      />
+      {/* Readiness Score: root level so the Home dashboard box can open it too */}
+      <Stack.Screen
+        name="ComplianceScore"
+        component={ComplianceScoreScreen}
         options={{ headerShown: false }}
       />
       <Stack.Screen

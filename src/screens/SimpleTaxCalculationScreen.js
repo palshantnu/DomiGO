@@ -21,6 +21,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import LinearGradient from "react-native-linear-gradient";
 import { connect } from "react-redux";
 import { CustomToast } from "../helpers/CommonHelpers";
+import TaxReportDownloadButton from "../components/TaxReportDownloadButton";
 import { GET_STATE_WISE_METRICS } from "../redux/actions/action-creator";
 import StateMetricFilter, {
     applyStateMetricFilter,
@@ -496,6 +497,9 @@ function SimpleTaxCalculationScreen({ userData, stateWiseMetrics, GET_STATE_WISE
                             </ScrollView>
                         </View>
                     )}
+
+                    {/* GET tax/report/download (PDF) */}
+                    {report && <TaxReportDownloadButton kind="simple" year={year} />}
 
                     {!!rulebookFetchedAt && (
                         <Text style={styles.footerNote}>

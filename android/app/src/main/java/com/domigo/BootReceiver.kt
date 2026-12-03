@@ -32,6 +32,11 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
 
+        // Reboot par saare alarms hat jaate hain: location alerts ka 6-ghante wala check dobara lagao
+        if (LocationAlerts.isTrackingActive(context)) {
+            LocationAlerts.scheduleNextCheck(context, force = true)
+        }
+
         val prefs = context.getSharedPreferences("domigo_location", Context.MODE_PRIVATE)
         val trackingEnabled = prefs.getString("DOMIGO_TRACKING_ENABLED", "0")
 

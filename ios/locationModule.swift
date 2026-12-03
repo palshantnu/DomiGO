@@ -590,10 +590,33 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     }
   }
 
+  // Settings > Notifications ka "Location" toggle (JS se)
+  @objc
+  func setLocationAlertsEnabled(_ enabled: Bool) {
+    LocationAlerts.shared.setEnabled(enabled)
+  }
+
+  // Bheji gayi location alerts (JSON array string); JS inhe Notifications list me daalta hai
+  @objc
+  func consumeLocationAlertLog(
+    _ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    let log = LocationAlerts.shared.consumeInboxLog()
+    if let data = try? JSONSerialization.data(withJSONObject: log),
+      let json = String(data: data, encoding: .utf8)
+    {
+      resolve(json)
+    } else {
+      resolve("[]")
+    }
+  }
+
   @objc
   func startLocationTracking() {
     print("📍 startLocationTracking called")
     defaults.set(true, forKey: TRACKING_ACTIVE_KEY)
+    // User ne tracking chahi hai: location alerts (disabled / not always / missing / spoofing) chalu
+    LocationAlerts.shared.setTrackingActive(true)
     DispatchQueue.main.async {
       self.requestLocationPermission()
     }
@@ -603,6 +626,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
   func stopLocationTracking() {
     print("📍 stopLocationTracking called")
     defaults.set(false, forKey: TRACKING_ACTIVE_KEY)
+    LocationAlerts.shared.setTrackingActive(false)
     DispatchQueue.main.async {
       self.locationManager.stopUpdatingLocation()
       self.isTracking = false
@@ -614,6 +638,7 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
   @objc
   func clearUserData() {
     print("🧹 clearUserData called")
+    LocationAlerts.shared.setTrackingActive(false)
     resetUserTrackingData()
     config.removeValue(forKey: "domigoToken")
     defaults.removeObject(forKey: SAVED_CONFIG_KEY)
@@ -940,7 +965,9 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
   func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
     guard let location = locations.last else { return }
 
-    
+    // Spoofing alert + aaj location aayi (missing location notification aage khiskao)
+    LocationAlerts.shared.onLocation(location)
+
 //processWithLocalGeoJSON(lat: location.coordinate.latitude, lng: location.coordinate.longitude)
 //    let locationData: [String: Any] = [
 //      "latitude": location.coordinate.latitude,
@@ -974,11 +1001,14 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
   func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
     print("❌ Location error: \(error.localizedDescription)")
     safeSendEvent(withName: "onLocationError", body: ["error": error.localizedDescription])
+    LocationAlerts.shared.onLocationError(error)
   }
 
   func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
     let status = manager.authorizationStatus
     print("ℹ️ Authorization status changed: \(status.rawValue)")
+    // Denied -> "Forget Something?", While Using -> "not set to always"
+    LocationAlerts.shared.onAuthorizationChanged(status)
 
     switch status {
     case .authorizedAlways, .authorizedWhenInUse:
@@ -1944,7 +1974,10 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
     startDate: TimeInterval? = nil,
     endDate: TimeInterval? = nil
   ) {
-    if deviceInactive { return }
+    if deviceInactive {
+      print("🚫 \(kind) NOT sent — this device is marked inactive (Use this device se active karo)")
+      return
+    }
 
     let queuePayload: [String: Any] = [
       "kind": kind,
@@ -2131,12 +2164,20 @@ class LocationTracker: RCTEventEmitter, CLLocationManagerDelegate {
 
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
 
+      let responseText = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+      // Server 2xx ke saath bhi {"success": false, "message": ...} bhej sakta hai (trip nahi bani)
+      let rejected =
+        (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["success"]
+        as? Bool == false
+
       if status < 200 || status >= 300 {
-        print("❌ Trip API failed with status: \(status)")
+        print("❌ Trip API failed with status: \(status) body: \(responseText)")
         // Inactive phone ka data queue me nahi rakhna
         if !self.deviceInactive { self.enqueueToOfflineQueue(queuePayload) }
+      } else if rejected {
+        print("❌ Trip API returned success:false for \(kind) — status: \(status) body: \(responseText)")
       } else {
-        print("✅ Trip API successful for \(kind) on date: \(date ?? "")")
+        print("✅ Trip API successful for \(kind) on date: \(date ?? "") body: \(responseText)")
         self.safeSendEvent(
           withName: "onTripApiResponse",
           body: [
@@ -3622,5 +3663,301 @@ private func handleCityTransition(
     realTimeTimer?.invalidate()
     midnightCheckTimer?.cancel()
     NotificationCenter.default.removeObserver(self)
+  }
+}
+
+// MARK: - Location Alerts (Settings > Notifications > "Location")
+//
+// Ye banner notifications app khud bhejta hai (backend nahi), kyunki ye conditions sirf phone
+// par pata chalti hain:
+//   1. Forget Something? Your location tracking disabled   -> location permission denied / Location Services off
+//   2. Your Location tracking is not set to always          -> permission "While Using the App" hai, "Always" nahi
+//   3. You have a missing location                          -> ek poore din koi location nahi aayi
+//   4. Oops! We detected Location spoofing                  -> simulated (fake GPS) location aayi
+//
+// Sirf tab jab user ne tracking chalu ki hai (logged in, active device) aur Settings me "Location"
+// toggle on hai. Har alert ka cooldown hai. iOS app band hone par code nahi chala sakta, isliye
+// "missing location" pehle se schedule hoti hai: har din pehli location aane par notification
+// parso subah 9 baje ke liye dobara lagti hai. Kal ek bhi location aa gayi to wo phir aage
+// khisak jaati hai; nahi aayi to parso 9 baje apne aap dikh jaati hai.
+final class LocationAlerts {
+  static let shared = LocationAlerts()
+
+  // 🧪 TESTING SWITCH: Xcode .gpx / simulated location se test karte waqt false karo (spoofing alert band).
+  // Build dene se pehle wapas true karna mat bhoolna.
+  private let SPOOF_DETECTION_ENABLED = true
+
+  enum Alert: String, CaseIterable {
+    case trackingDisabled
+    case notAlways
+    case missingLocation
+    case spoofing
+
+    var title: String {
+      switch self {
+      case .trackingDisabled: return "Forget Something?"
+      case .notAlways: return "Location Tracking"
+      case .missingLocation: return "Missing Location"
+      case .spoofing: return "Oops!"
+      }
+    }
+
+    var body: String {
+      switch self {
+      case .trackingDisabled: return "Your location tracking disabled"
+      case .notAlways: return "Your Location tracking is not set to always"
+      case .missingLocation: return "You have a missing location"
+      case .spoofing: return "We detected Location spoofing"
+      }
+    }
+
+    var cooldown: TimeInterval {
+      switch self {
+      case .trackingDisabled: return 12 * 60 * 60
+      case .notAlways: return 24 * 60 * 60
+      case .missingLocation: return 0
+      case .spoofing: return 6 * 60 * 60
+      }
+    }
+
+    var identifier: String { "domigo_location_alert_\(rawValue)" }
+  }
+
+  private let defaults = UserDefaults.standard
+  private let ENABLED_KEY = "LocationAlerts_enabled"
+  private let TRACKING_ACTIVE_KEY = "LocationAlerts_trackingActive"
+  private let LAST_RECORDED_DAY_KEY = "LocationAlerts_lastRecordedDay"
+  private let LAST_SENT_PREFIX = "LocationAlerts_lastSent_"
+  private let MISSING_ALERT_HOUR = 9
+  private let lock = NSLock()
+
+  private init() {}
+
+  // MARK: Settings / tracking state
+
+  // Default true: JS app khulte hi backend ki asli value bhej deta hai
+  var isEnabled: Bool {
+    defaults.object(forKey: ENABLED_KEY) as? Bool ?? true
+  }
+
+  var isTrackingActive: Bool {
+    defaults.bool(forKey: TRACKING_ACTIVE_KEY)
+  }
+
+  // Settings ka "Location" toggle (JS GET/PATCH notification-preferences ke baad bhejta hai)
+  func setEnabled(_ enabled: Bool) {
+    defaults.set(enabled, forKey: ENABLED_KEY)
+    print("🔔 Location alerts enabled = \(enabled)")
+    if enabled {
+      scheduleMissingLocationAlert()
+    } else {
+      let ids = Alert.allCases.map { $0.identifier }
+      let center = UNUserNotificationCenter.current()
+      center.removePendingNotificationRequests(withIdentifiers: ids)
+      center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+  }
+
+  // Tracking start (login) par true, stop / logout / inactive device par false
+  func setTrackingActive(_ active: Bool) {
+    let wasActive = isTrackingActive
+    defaults.set(active, forKey: TRACKING_ACTIVE_KEY)
+    if active {
+      // Naya start (login): logout ke dauraan wale din "missing" na gine jayein.
+      // Pehle se chal rahi tracking ka restart (app open) is din ko reset nahi karta.
+      if !wasActive || defaults.string(forKey: LAST_RECORDED_DAY_KEY) == nil {
+        defaults.set(dayString(Date()), forKey: LAST_RECORDED_DAY_KEY)
+      }
+      scheduleMissingLocationAlert()
+    } else {
+      UNUserNotificationCenter.current().removePendingNotificationRequests(
+        withIdentifiers: [Alert.missingLocation.identifier])
+    }
+  }
+
+  // MARK: Events
+
+  // Har nayi location par (module aur AppDelegate dono ke location manager se)
+  func onLocation(_ location: CLLocation) {
+    if SPOOF_DETECTION_ENABLED && location.sourceInformation?.isSimulatedBySoftware == true {
+      print("🚨 Simulated (spoofed) location detected")
+      notify(.spoofing)
+      return
+    }
+    let today = dayString(Date())
+    lock.lock()
+    let changed = defaults.string(forKey: LAST_RECORDED_DAY_KEY) != today
+    if changed { defaults.set(today, forKey: LAST_RECORDED_DAY_KEY) }
+    lock.unlock()
+    // Din me sirf pehli location par reschedule
+    if changed { scheduleMissingLocationAlert() }
+  }
+
+  // App launch aur permission badalne par (locationManagerDidChangeAuthorization)
+  func onAuthorizationChanged(_ status: CLAuthorizationStatus) {
+    switch status {
+    case .denied, .restricted:
+      notify(.trackingDisabled)
+    case .authorizedWhenInUse:
+      notify(.notAlways)
+    default:
+      break
+    }
+  }
+
+  // didFailWithError: permission denied (Location Services band karne par bhi yahi aata hai)
+  func onLocationError(_ error: Error) {
+    if let clError = error as? CLError, clError.code == .denied {
+      notify(.trackingDisabled)
+    }
+  }
+
+  // MARK: Missing location (pehle se schedule)
+
+  private func scheduleMissingLocationAlert() {
+    let center = UNUserNotificationCenter.current()
+    let id = Alert.missingLocation.identifier
+    guard isTrackingActive, isEnabled,
+      let lastDayString = defaults.string(forKey: LAST_RECORDED_DAY_KEY),
+      let lastDay = parseDay(lastDayString)
+    else {
+      center.removePendingNotificationRequests(withIdentifiers: [id])
+      return
+    }
+
+    // Aakhri location wala din + 2 din, subah 9 baje (beech ka poora din bina location ke)
+    let calendar = Calendar.current
+    guard let fireDay = calendar.date(byAdding: .day, value: 2, to: lastDay) else { return }
+    var components = calendar.dateComponents([.year, .month, .day], from: fireDay)
+    components.hour = MISSING_ALERT_HOUR
+    components.minute = 0
+
+    let content = UNMutableNotificationContent()
+    content.title = Alert.missingLocation.title
+    content.body = Alert.missingLocation.body
+    content.sound = .default
+    content.userInfo = ["type": "LOCATION_ALERT", "alert": Alert.missingLocation.rawValue]
+
+    let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+    // Same identifier = purani scheduled notification replace ho jaati hai
+    let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+    center.add(request) { error in
+      if let error = error {
+        print("❌ Missing location alert schedule failed: \(error.localizedDescription)")
+      } else {
+        print("🔔 Missing location alert scheduled for \(components)")
+      }
+    }
+  }
+
+  // MARK: Notification
+
+  private func notify(_ alert: Alert) {
+    guard isTrackingActive, isEnabled else { return }
+
+    lock.lock()
+    let now = Date().timeIntervalSince1970
+    let key = LAST_SENT_PREFIX + alert.rawValue
+    let lastSent = defaults.double(forKey: key)
+    if alert.cooldown > 0 && now - lastSent < alert.cooldown {
+      lock.unlock()
+      return
+    }
+    defaults.set(now, forKey: key)
+    lock.unlock()
+
+    let content = UNMutableNotificationContent()
+    content.title = alert.title
+    content.body = alert.body
+    content.sound = .default
+    content.userInfo = ["type": "LOCATION_ALERT", "alert": alert.rawValue]
+
+    // trigger nil = turant
+    let request = UNNotificationRequest(identifier: alert.identifier, content: content, trigger: nil)
+    UNUserNotificationCenter.current().add(request) { [weak self] error in
+      if let error = error {
+        print("❌ Location alert \(alert.rawValue) failed: \(error.localizedDescription)")
+      } else {
+        print("🔔 Location alert sent: \(alert.rawValue)")
+        self?.appendToInboxLog(alert, timestamp: now)
+      }
+    }
+  }
+
+  // MARK: Notifications list (inbox)
+  // Bheji gayi alerts yahan jama hoti hain. App khulne par JS inhe le kar POST notifications/v1 se
+  // backend ki Notifications list me daal deta hai.
+
+  private let INBOX_LOG_KEY = "LocationAlerts_inboxLog"
+  private let INBOX_LOG_MAX = 50
+  private let MISSING_LOGGED_FOR_KEY = "LocationAlerts_missingLoggedFor"
+
+  private func notificationKey(_ alert: Alert) -> String {
+    switch alert {
+    case .trackingDisabled: return "LOCATION_TRACKING_DISABLED"
+    case .notAlways: return "LOCATION_NOT_SET_TO_ALWAYS"
+    case .missingLocation: return "LOCATION_MISSING"
+    case .spoofing: return "LOCATION_SPOOFING"
+    }
+  }
+
+  private func appendToInboxLog(_ alert: Alert, timestamp: TimeInterval) {
+    lock.lock()
+    defer { lock.unlock() }
+    var log = defaults.array(forKey: INBOX_LOG_KEY) as? [[String: Any]] ?? []
+    log.append([
+      "notificationKey": notificationKey(alert),
+      "title": alert.title,
+      "description": alert.body,
+      "timestamp": timestamp * 1000,
+    ])
+    if log.count > INBOX_LOG_MAX { log = Array(log.suffix(INBOX_LOG_MAX)) }
+    defaults.set(log, forKey: INBOX_LOG_KEY)
+  }
+
+  // JS ke liye: jama alerts lautao aur log khaali karo. "Missing location" pehle se schedule hoti hai
+  // (uske chalne par code nahi chalta), isliye yahan dekhte hain ki wo ab tak dikh chuki hogi ya nahi.
+  func consumeInboxLog() -> [[String: Any]] {
+    if isTrackingActive, isEnabled,
+      let lastDayString = defaults.string(forKey: LAST_RECORDED_DAY_KEY),
+      let lastDay = parseDay(lastDayString),
+      defaults.string(forKey: MISSING_LOGGED_FOR_KEY) != lastDayString
+    {
+      let calendar = Calendar.current
+      if let fireDay = calendar.date(byAdding: .day, value: 2, to: lastDay),
+        let fireDate = calendar.date(
+          bySettingHour: MISSING_ALERT_HOUR, minute: 0, second: 0, of: fireDay),
+        fireDate <= Date()
+      {
+        appendToInboxLog(.missingLocation, timestamp: fireDate.timeIntervalSince1970)
+        defaults.set(lastDayString, forKey: MISSING_LOGGED_FOR_KEY)
+      }
+    }
+
+    lock.lock()
+    defer { lock.unlock() }
+    let log = defaults.array(forKey: INBOX_LOG_KEY) as? [[String: Any]] ?? []
+    defaults.removeObject(forKey: INBOX_LOG_KEY)
+    return log
+  }
+
+  // MARK: Helpers
+
+  // Har call par naya formatter: alag threads (main + location queue) se safe
+  private func makeDayFormatter() -> DateFormatter {
+    let formatter = DateFormatter()
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone.current
+    formatter.dateFormat = "yyyy-MM-dd"
+    return formatter
+  }
+
+  private func dayString(_ date: Date) -> String {
+    makeDayFormatter().string(from: date)
+  }
+
+  private func parseDay(_ value: String) -> Date? {
+    makeDayFormatter().date(from: value)
   }
 }

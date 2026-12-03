@@ -605,7 +605,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
     
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let location = locations.last else { return }
-        
+
+        // Kill mode me bhi: spoofing alert + aaj location aayi (missing location notification aage)
+        LocationAlerts.shared.onLocation(location)
+
         let accuracy = location.horizontalAccuracy
         print("📍 Location update: \(location.coordinate.latitude), \(location.coordinate.longitude), accuracy: \(accuracy)m, App in foreground: \(isAppInForeground)")
         
@@ -665,12 +668,15 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
     
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         print("❌ Location error: \(error.localizedDescription)")
+        LocationAlerts.shared.onLocationError(error)
     }
     
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus
         print("📍 Location authorization changed: \(status.rawValue)")
-        
+        // Denied -> "Forget Something?", While Using -> "not set to always" (cooldown duplicate rokta hai)
+        LocationAlerts.shared.onAuthorizationChanged(status)
+
         switch status {
         case .authorizedAlways:
             print("✅ Location permission: Always")

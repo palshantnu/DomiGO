@@ -383,7 +383,7 @@ const ComplianceScoreScreen = () => {
             style={{ flex: 1 }}
         >
             <SafeAreaView edges={["top", "left", "right"]} style={{ flex: 1 }}>
-                <Header title="Compliance Score" showBack />
+                <Header title="Readiness Score" showBack />
                 <ScrollView
                     showsVerticalScrollIndicator={false}
                     contentContainerStyle={{ paddingBottom: 40, flexGrow: 1 }}

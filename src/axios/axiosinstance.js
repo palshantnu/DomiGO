@@ -34,6 +34,44 @@ axiosinstance.interceptors.request.use(requestHandler);
 // Refresh token bhi invalid/expire ho gaya (ya purane login me refresh token hai hi
 // nahi): user ko logout karke Login par bhejte hain (SignIn false hote hi navigator
 // Login stack dikha deta hai).
+// Logout ki notice tab tak yaad rehti hai jab tak user OK na dabaye: app background me
+// ho ya notice dekhne se pehle band ho jaye, to agli baar app khulne par dikhti hai.
+const SESSION_EXPIRED_NOTICE_KEY = 'DOMIGO_SESSION_EXPIRED_NOTICE';
+let noticeVisible = false;
+const showSessionExpiredNoticeIfPending = async () => {
+  if (noticeVisible || AppState.currentState !== 'active') return;
+  try {
+    const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+    if ((await AsyncStorage.getItem(SESSION_EXPIRED_NOTICE_KEY)) !== '1') return;
+    // Notice ke dauraan user dobara login kar chuka ho to notice ka matlab nahi
+    if (store.getState().auth?.loginToken) {
+      await AsyncStorage.removeItem(SESSION_EXPIRED_NOTICE_KEY);
+      return;
+    }
+    noticeVisible = true;
+    const { showDeviceAlert } = require('../components/DeviceAlertModal');
+    showDeviceAlert({
+      icon: 'log-out-outline',
+      title: 'You have been logged out',
+      message:
+        'Your session has expired, so location tracking is paused and your days are not being recorded. Please log in again to resume tracking.',
+      buttons: [
+        {
+          text: 'OK',
+          variant: 'primary',
+          onPress: () => {
+            noticeVisible = false;
+            AsyncStorage.removeItem(SESSION_EXPIRED_NOTICE_KEY);
+          },
+        },
+      ],
+    });
+  } catch (e) {
+    noticeVisible = false;
+    console.log('showSessionExpiredNotice error', e);
+  }
+};
+
 let sessionExpiring = false;
 const handleSessionExpired = async () => {
   if (sessionExpiring) return;
@@ -42,15 +80,21 @@ const handleSessionExpired = async () => {
     // Ye files axiosinstance ko import karti hain, isliye yahin load karte hain
     const { LOGOUT, CLEAR_USER_SUBSCRIPTION } = require('../redux/actions/action-creator');
     const DomigoTracker = require('../helpers/MainTracker').default;
-    const { CustomToast } = require('../helpers/CommonHelpers');
+    const OfflineQueueService = require('../services/OfflineQueueService').default;
     const AsyncStorage = require('@react-native-async-storage/async-storage').default;
 
     DomigoTracker.stopDomigoTracking();
-    DomigoTracker.clearUserData();
+    // clearUserData() yahan NAHI: token expire rehne ke dauraan background tracking ne jo
+    // locations native offline queue me rakhi hain, wo usse delete ho jaati thi (locations
+    // miss hone ki wajah yahi thi). Wahi user dobara login kare to queue flush ho jayegi;
+    // doosra user login kare to native setConfig(userId) khud purana data hata deta hai.
+    // JS queue user ke hisaab se alag nahi hoti, isliye sirf use saaf karte hain.
+    await OfflineQueueService.clear();
     await AsyncStorage.removeItem('DOMIGO_TRACKING_ENABLED');
+    await AsyncStorage.setItem(SESSION_EXPIRED_NOTICE_KEY, '1');
     store.dispatch(LOGOUT());
     store.dispatch(CLEAR_USER_SUBSCRIPTION());
-    CustomToast.show('Your session has expired. Please log in again.');
+    showSessionExpiredNoticeIfPending();
   } catch (e) {
     console.log('handleSessionExpired error', e);
   } finally {
@@ -129,8 +173,13 @@ export const refreshTokenIfExpiringSoon = async () => {
 };
 
 AppState.addEventListener('change', (state) => {
-  if (state === 'active') refreshTokenIfExpiringSoon();
+  if (state === 'active') {
+    refreshTokenIfExpiringSoon();
+    showSessionExpiredNoticeIfPending();
+  }
 });
+// App launch par: pichhli baar notice dekhe bina app band ho gaya tha
+setTimeout(showSessionExpiredNoticeIfPending, 1500);
 
 axiosinstance.interceptors.response.use(
   (response) => {

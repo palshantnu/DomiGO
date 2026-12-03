@@ -19,7 +19,8 @@ import RootNavigator from './src/navigation';
 import DeviceAlertHost from './src/components/DeviceAlertModal';
 import colors from './src/theme/colors';
 import { store, persistor } from './src/redux/store';
-import { INIT_IAP } from './src/redux/actions/action-creator';
+import { INIT_IAP, GET_NOTIFICATION } from './src/redux/actions/action-creator';
+import { syncLocationAlertsToInbox } from './src/helpers/notificationInbox';
 import { PersistGate } from 'redux-persist/integration/react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import DomigoTracker from './src/helpers/MainTracker';
@@ -90,6 +91,23 @@ export async function requestNotificationPermission() {
   }
 }
 
+// Notifications list (aur tab ka unread badge) refresh
+const refreshNotifications = () => {
+  if (!store.getState().auth?.loginToken) return;
+  (store.dispatch(GET_NOTIFICATION() as any) as Promise<any>).catch(() => {});
+};
+
+// Notification tap par: login ho to Alerts tab (navigator ready hone tak thoda ruk kar)
+const openAlertsTab = (attempt = 0) => {
+  if (!store.getState().auth?.loginToken) return;
+  if (!navigationRef.isReady()) {
+    if (attempt < 20) setTimeout(() => openAlertsTab(attempt + 1), 500);
+    return;
+  }
+  (navigationRef as any).navigate('Main', { screen: 'Alerts' });
+  refreshNotifications();
+};
+
 function App() {
   const isDarkMode = useColorScheme() === 'dark';
 
@@ -158,17 +176,49 @@ function App() {
     console.log('FCM Token:', token);
   }
 
+  // Backend push (FCM). Background/killed me system khud dikhata hai (handler index.js me hai).
   useEffect(() => {
     const unsubscribe = messaging().onMessage(async remoteMessage => {
       console.log('Foreground message:', remoteMessage);
+      // App khuli ho to Android push khud nahi dikhata; iOS par AppDelegate (willPresent) dikhata hai
+      const { title, body } = remoteMessage?.notification || {};
+      if (Platform.OS === 'android' && (title || body)) {
+        NativeModules.LocationTracker?.showNotification?.(title || 'DomiGO', body || '');
+      }
+      refreshNotifications();
     });
-  
-    return unsubscribe;
+
+    // Push par tap: Alerts (Notifications) tab kholo
+    const unsubscribeOpened = messaging().onNotificationOpenedApp(() => openAlertsTab());
+    messaging()
+      .getInitialNotification()
+      .then(remoteMessage => {
+        if (remoteMessage) openAlertsTab();
+      })
+      .catch(() => {});
+
+    return () => {
+      unsubscribe();
+      unsubscribeOpened();
+    };
   }, []);
 
-  messaging().setBackgroundMessageHandler(async remoteMessage => {
-    console.log('Background message:', remoteMessage);
-  });
+  // App khulne / foreground hone par: phone ki location alerts list me daalo + list refresh
+  useEffect(() => {
+    const sync = () => {
+      if (!store.getState().auth?.loginToken) return;
+      syncLocationAlertsToInbox();
+      refreshNotifications();
+    };
+    const timer = setTimeout(sync, 2500);
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') sync();
+    });
+    return () => {
+      clearTimeout(timer);
+      subscription.remove();
+    };
+  }, []);
 
 
   //   useEffect(() => {

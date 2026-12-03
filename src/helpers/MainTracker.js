@@ -19,7 +19,7 @@ const isNativeModuleAvailable = () => {
 
 // User id from the JWT `sub` claim. Native uses it to make sure the offline queue and
 // persisted tracking state are never carried over from one account to another.
-const getUserIdFromToken = (token) => {
+export const getUserIdFromToken = (token) => {
   try {
     const part = String(token).split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
     const sub = JSON.parse(global.atob(part)).sub;
@@ -129,6 +129,18 @@ class DomigoTracker {
       config.googleApiKey = GOOGLE_KEY;
     }
     return config;
+  }
+
+  // Settings > Notifications ka "Location" toggle: native location alerts (tracking disabled,
+  // not always, missing location, spoofing) isi se on/off hote hain
+  async setLocationAlertsEnabled(enabled) {
+    if (!this.nativeAvailable) return;
+    try {
+      // Optional call: purane native binary me ye method nahi hai
+      await NativeModules.LocationTracker?.setLocationAlertsEnabled?.(!!enabled);
+    } catch (e) {
+      console.log('setLocationAlertsEnabled error', e);
+    }
   }
 
   // Token refresh hone par native ko naya token do (tracking restart nahi hoti)

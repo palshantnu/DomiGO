@@ -18,6 +18,14 @@
   
 
 
+  <!-- Android 11+: downloaded report (PDF) kholne wale apps dhoondhne ke liye -->
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.VIEW" />
+      <data android:mimeType="application/pdf" />
+    </intent>
+  </queries>
+
   <application
     android:name=".MainApplication"
     android:label="@string/app_name"
@@ -46,6 +54,9 @@
     </activity>
     <receiver
     android:name=".MissingDayReceiver"
+    android:exported="false" />
+    <receiver
+    android:name=".LocationAlertReceiver"
     android:exported="false" />
     <receiver
     android:name=".BootReceiver"
