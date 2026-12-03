@@ -313,7 +313,7 @@ export default function SettingsScreen() {
               })
             )}
             {/* Sirf development build: backend push API se is phone par test notification */}
-            {__DEV__ && (
+            {/*  {__DEV__ && (
               <TouchableOpacity style={styles.row} onPress={sendTestPush} disabled={sendingTestPush}>
                 <View style={styles.rowLeft}>
                   <Ionicons name="paper-plane-outline" size={24} color={colors.primary} />
@@ -329,6 +329,7 @@ export default function SettingsScreen() {
                 )}
               </TouchableOpacity>
             )}
+              */}
           </View>
 
           <Text style={styles.sectionTitle}>Data & Privacy</Text>
